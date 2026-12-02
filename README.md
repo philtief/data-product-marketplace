@@ -2,23 +2,43 @@
 
 A Databricks-native marketplace for ODPS data products and ODCS contracts, with local and global marketplaces and a registry.
 
-![Each business unit runs a local marketplace, global domains offer the group's harmonized products, and a registry lists every product, all on Unity Catalog and Git](docs/img/readme-vision.png)
-
 Status: reference implementation with invented data. Products, business units, groups, contracts, usage figures and request outcomes are fictional. The browser demonstrates the workflows; access requests, Git changes, quality results and Genie answers are simulated. The FastAPI server provides identity and per-user state, with an optional Lakebase backend.
 
 Local marketplaces show a business unit's products alongside the global offering. Global domain products combine contributions from several business units or come from a domain team. A registry lists products, their ports and contracts, ownership, quality and lineage. Unity Catalog and Git remain the records for the production design described in [architecture](docs/architecture.md).
 
-![One data product with four output ports, each with its own ODCS contract, the products it is built from and the groups that read it](docs/img/readme-anatomy.png)
-
 Each output port of a product has its own ODCS contract, quality results and access request: a table, a metric view for KPIs, a model or agent, a volume of files. Products built on Snowflake, BigQuery, PostgreSQL, SQL Server or Kafka join with the same ODPS spec and contracts; CI tests each contract against its platform with the open-source [Data Contract CLI](https://github.com/datacontract/datacontract-cli), and requests go to the access management system.
-
-![Find, check, request and change a product; each step ends in Unity Catalog, Git or the access management system](docs/img/readme-journey.png)
 
 The app has two personas. A product owner starts on My products, with the failed tests, breaches and reviews that need them first, and finds, requests and changes products from there. The group data office starts on Marketplace KPIs and the Group view, which lays out every business unit against every domain hall.
 
-![Marketplace hall plan](docs/img/desktop-viewport.png)
-
 The sample has 10 general domains and 30 capabilities in five families. Domain products occupy aisle 00; the flagship claims product keeps stand `C1·03·01`.
+
+## Screens
+
+All screens show invented sample data: ten general domains, twelve business units (BU A to BU L) and about 700 products.
+
+**Find a data product.** The hall plan: domains are halls, capabilities are aisles, products are stands; the directory lists every product with owner, certification and SLA.
+![Find: the hall plan and the directory](tests/artifacts/desktop-viewport.png)
+
+**A data product.** The ODPS product with its owner, certification and visibility, and its output ports: a table, a KPI metric view, a model and files, each with its own ODCS 3.2.0 contract.
+![Product page with output ports](tests/artifacts/product.png)
+
+**A product on another platform.** A Snowflake product registered with the same ODPS spec and ODCS contracts: the contract names its Snowflake server, CI tests it with the Data Contract CLI, and the request goes to the access management system.
+![Snowflake product with its contract and server](tests/artifacts/external-product.png)
+
+**The group view.** Every business unit against every domain hall, tiles lit by the number of global products, with the group's figures on one line.
+![Group view](tests/artifacts/group-view.png)
+
+**Marketplace KPIs.** Eight KPIs with definition, source and twelve weeks, split by business unit. The KPIs are a data product too, served by a metric view.
+![Marketplace KPIs](tests/artifacts/gdo-kpis.png)
+
+**My products.** The product owner's home: what needs them first, then every owned product with health, contract tests per port, readers and requests.
+![My products](tests/artifacts/owner-home.png)
+
+**Add an output port.** Owners change products in the app: the new port in the ODPS spec, its new ODCS contract, the checks, then a pull request.
+![Add an output port](tests/artifacts/add-port.png)
+
+**Global domain products built from parts.** Each business unit's part is checked against the group's part contract: conforms, due or fails.
+![Parts and conformance](tests/artifacts/parts-conformance.png)
 
 ## Quick start
 
