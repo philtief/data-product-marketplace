@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1600, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>One marketplace for every BU and the whole group</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="art.css">
+  <script src="../data.js"></script>
+</head>
+<body>
+  <main class="art-canvas" aria-labelledby="art-title">
+    <header class="art-header">
+      <div class="art-title-row">
+        <h1 class="art-title" id="art-title">One marketplace for every BU and the whole group</h1>
+        <div class="art-stamp" aria-label="Marketplace title">
+          <svg viewBox="0 0 28 28" aria-hidden="true">
+            <path d="M2 2h9v9H2zM17 2h9v9h-9zM2 17h9v9H2zM17 17h9v9h-9z" stroke-width="1.6"/>
+            <path d="M6.5 11v6M21.5 11v6M11 6.5h6M11 21.5h6" stroke-width="1.6"/>
+          </svg>
+          <span id="meta-title"></span>
+        </div>
+      </div>
+      <p class="art-lede balanced">Each BU runs a local marketplace for its own people. Global domains offer the group's harmonized products, built from parts the BUs deliver. A registry lists every product with its owner, quality, contracts and use.</p>
+    </header>
+
+    <svg class="art-svg" id="vision-svg" viewBox="0 0 1600 900" role="img" aria-label="Exploded axonometric stack showing local marketplaces per BU, the global domain marketplace, and the group registry above Unity Catalog and Git."></svg>
+
+    <section class="vision-callouts" aria-label="Layer descriptions">
+      <div class="vision-callout" style="top: 214px;">
+        <h2 class="callout-heading">Registry</h2>
+        <p class="callout-body">Every product in the group with its owner, quality, contracts and use. The Group Data Office steers from here.</p>
+      </div>
+      <div class="vision-callout" style="top: 390px;">
+        <h2 class="callout-heading">Global marketplace</h2>
+        <p class="callout-body">Global domain products, owned by global domain owners.</p>
+      </div>
+      <div class="vision-callout" style="top: 570px;">
+        <h2 class="callout-heading">Local marketplaces</h2>
+        <p class="callout-body">One per BU. Everyone sees only what Unity Catalog lets them browse.</p>
+      </div>
+    </section>
+
+    <footer class="art-footer">The app holds no record. It reads Unity Catalog and Git as the user and changes them only through pull requests.</footer>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      const data = window.MKT_DATA;
+      document.getElementById("meta-title").textContent = data.meta.title;
+
+      const svg = document.getElementById("vision-svg");
+      const NS = "http://www.w3.org/2000/svg";
+      const el = (tag, attrs = {}, parent = svg) => {
+        const node = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+        }
+        if (parent) parent.appendChild(node);
+        return node;
+      };
+
+      const FAMILIES = {
+        A: { fill: "var(--hall-a-tint)", stroke: "var(--hall-a)", ink: "var(--hall-a-ink)", codeFg: "#ffffff" },
+        B: { fill: "var(--hall-b-tint)", stroke: "var(--hall-b)", ink: "var(--hall-b-ink)", codeFg: "#071012" },
+        C: { fill: "var(--hall-c-tint)", stroke: "var(--hall-c)", ink: "var(--hall-c-ink)", codeFg: "#071012" },
+        D: { fill: "var(--hall-d-tint)", stroke: "var(--hall-d)", ink: "var(--hall-d-ink)", codeFg: "#071012" },
+        E: { fill: "var(--hall-e-tint)", stroke: "var(--hall-e)", ink: "var(--hall-e-ink)", codeFg: "#071012" }
+      };
+      const familyKeys = Object.keys(data.meta.families);
+      const bus = data.bus;
+      const buById = Object.fromEntries(bus.map(o => [o.id, o]));
+      const domains = data.domains;
+      const products = data.products;
+      const focusBuId = (data.meta.user.bus && data.meta.user.bus[0]) || bus[0].id;
+
+      // Oblique axonometric projection: flattened floor planes (vertical factor 0.37)
+      const SHEAR = -0.38;
+      const VSCALE = 0.37;
+      const proj = (ox, oy, u, v) => [ox + u + SHEAR * v, oy + VSCALE * v];
+      const polyPoints = (ox, oy, u0, v0, u1, v1) => [
+        proj(ox, oy, u0, v0),
+        proj(ox, oy, u1, v0),
+        proj(ox, oy, u1, v1),
+        proj(ox, oy, u0, v1)
+      ].map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+
+      const drawPlate = (group, ox, oy, w, h, thick, opts = {}) => {
+        const fill = opts.fill || "#ffffff";
+        const stroke = opts.stroke || "var(--secondary)";
+        const frontFill = opts.frontFill || "var(--neutral-200)";
+        const sideFill = opts.sideFill || "var(--neutral-300)";
+        const fl = proj(ox, oy, 0, h);
+        const fr = proj(ox, oy, w, h);
+        const br = proj(ox, oy, w, 0);
+        // Front fascia
+        el("polygon", {
+          points: `${fl[0].toFixed(1)},${fl[1].toFixed(1)} ${fr[0].toFixed(1)},${fr[1].toFixed(1)} ${fr[0].toFixed(1)},${(fr[1] + thick).toFixed(1)} ${fl[0].toFixed(1)},${(fl[1] + thick).toFixed(1)}`,
+          fill: frontFill,
+          stroke,
+          "stroke-width": 1.2
+        }, group);
+        // Right receding side fascia
+        el("polygon", {
+          points: `${fr[0].toFixed(1)},${fr[1].toFixed(1)} ${br[0].toFixed(1)},${br[1].toFixed(1)} ${br[0].toFixed(1)},${(br[1] + thick).toFixed(1)} ${fr[0].toFixed(1)},${(fr[1] + thick).toFixed(1)}`,
+          fill: sideFill,
+          stroke,
+          "stroke-width": 1.2
+        }, group);
+        // Top floor surface
+        el("polygon", {
+          points: polyPoints(ox, oy, 0, 0, w, h),
+          fill,
+          stroke,
+          "stroke-width": opts.topStrokeWidth || 1.6
+        }, group);
+      };
+
+      const drawLeader = (group, x1, y1, x2, y2) => {
+        el("line", {
+          x1: x1.toFixed(1),
+          y1: y1.toFixed(1),
+          x2: x2.toFixed(1),
+          y2: y2.toFixed(1),
+          stroke: "var(--petrol)",
+          "stroke-width": 1.5
+        }, group);
+        el("circle", { cx: x1.toFixed(1), cy: y1.toFixed(1), r: 3.5, fill: "var(--petrol)" }, group);
+      };
+
+      const OX = 228;
+      const W = 740;
+
+      // Vertical stack origins (bottom to top draw order for crisp architectural layering)
+      const baseOy = 706, baseH = 224, baseOx = 176, baseW = 792;
+      const localOy = 548, localH = 336;
+      const globalOy = 372, globalH = 292;
+      const regOy = 198, regH = 304;
+
+      const gBase = el("g", { id: "layer-base" });
+      const gBaseLinks = el("g", { id: "layer-base-links" });
+      const gLocal = el("g", { id: "layer-local" });
+      const gParts = el("g", { id: "layer-parts" });
+      const gGlobal = el("g", { id: "layer-global" });
+      const gListed = el("g", { id: "layer-listed" });
+      const gRegistry = el("g", { id: "layer-registry" });
+      const gLeaders = el("g", { id: "layer-leaders" });
+
+      // ------------------------------------------------------------------
+      // 0. Base slab: Unity Catalog | Git
+      // ------------------------------------------------------------------
+      drawPlate(gBase, baseOx, baseOy, baseW, baseH, 12, {
+        fill: "var(--hover-wash)",
+        frontFill: "var(--petrol-hover)",
+        sideFill: "var(--petrol)",
+        stroke: "var(--petrol)",
+        topStrokeWidth: 1.8
+      });
+      // Right half slightly distinct paper-slate wash
+      el("polygon", {
+        points: polyPoints(baseOx, baseOy, baseW / 2, 0, baseW, baseH),
+        fill: "var(--table-head)",
+        stroke: "var(--petrol)",
+        "stroke-width": 1.5
+      }, gBase);
+      // Center seam tick
+      const seamTop = proj(baseOx, baseOy, baseW / 2, 0);
+      const seamBot = proj(baseOx, baseOy, baseW / 2, baseH);
+      el("line", {
+        x1: seamTop[0].toFixed(1), y1: seamTop[1].toFixed(1),
+        x2: seamBot[0].toFixed(1), y2: seamBot[1].toFixed(1),
+        stroke: "var(--petrol)", "stroke-width": 2
+      }, gBase);
+
+      // Base slab flat labels (centered cleanly in each half)
+      const leftHeadPt = proj(baseOx, baseOy, baseW * 0.25, 84);
+      const leftSubPt = proj(baseOx, baseOy, baseW * 0.25, 166);
+      const rightHeadPt = proj(baseOx, baseOy, baseW * 0.75, 84);
+      const rightSubPt = proj(baseOx, baseOy, baseW * 0.75, 166);
+
+      const addText = (parent, x, y, content, opts = {}) => {
+        const t = el("text", {
+          x: x.toFixed(1),
+          y: y.toFixed(1),
+          fill: opts.fill || "var(--ink)",
+          "font-family": opts.font || '"Fira Sans", sans-serif',
+          "font-size": opts.size || 20,
+          "font-weight": opts.weight || 400,
+          "text-anchor": opts.anchor || "start"
+        }, parent);
+        t.textContent = content;
+        return t;
+      };
+
+      addText(gBase, leftHeadPt[0], leftHeadPt[1], "Unity Catalog", {
+        size: 24, weight: 600, fill: "var(--petrol)", anchor: "middle"
+      });
+      addText(gBase, leftSubPt[0], leftSubPt[1], "Data, tags, certification and grants", {
+        size: 20, weight: 400, fill: "var(--ink)", anchor: "middle"
+      });
+      addText(gBase, rightHeadPt[0], rightHeadPt[1], "Git", {
+        size: 24, weight: 600, fill: "var(--petrol)", anchor: "middle"
+      });
+      addText(gBase, rightSubPt[0], rightSubPt[1], "ODPS specs and ODCS contracts", {
+        size: 20, weight: 400, fill: "var(--ink)", anchor: "middle"
+      });
+
+      // Subtle architectural alignment posts from base slab up to local plate
+      for (const uPos of [56, W - 56]) {
+        const pBot = proj(OX, baseOy, uPos, 18);
+        const pTop = proj(OX, localOy, uPos, localH - 4);
+        el("line", {
+          x1: pTop[0].toFixed(1), y1: (pTop[1] + 8).toFixed(1),
+          x2: pTop[0].toFixed(1), y2: pBot[1].toFixed(1),
+          stroke: "var(--secondary)", "stroke-width": 1.3, "stroke-dasharray": "3 4"
+        }, gBaseLinks);
+      }
+
+      // ------------------------------------------------------------------
+      // 1. Bottom plate: Local marketplaces (one plot per entry of bus)
+      // ------------------------------------------------------------------
+      drawPlate(gLocal, OX, localOy, W, localH, 8, {
+        fill: "var(--neutral-50)",
+        stroke: "var(--secondary)"
+      });
+
+      const localCountsByBu = {};
+      for (const p of products) {
+        if (p.registry.publication === "local") {
+          const k = `${p.spec.tenant}:${p.spec.domain[0]}`;
+          localCountsByBu[k] = (localCountsByBu[k] || 0) + 1;
+        }
+      }
+
+      const buCols = Math.min(4, Math.max(2, Math.ceil(bus.length / 3)));
+      const buRows = Math.ceil(bus.length / buCols);
+      const padU = 20, padV = 18, gapU = 16, gapV = 22;
+      const cellW = (W - padU * 2 - gapU * (buCols - 1)) / buCols;
+      const cellH = (localH - padV * 2 - gapV * (buRows - 1)) / buRows;
+      const buAnchors = {};
+      const buRowById = {};
+
+      bus.forEach((bu, idx) => {
+        const col = idx % buCols;
+        const row = Math.floor(idx / buCols);
+        buRowById[bu.id] = row;
+        const u0 = padU + col * (cellW + gapU);
+        const v0 = padV + row * (cellH + gapV);
+        const u1 = u0 + cellW;
+        const v1 = v0 + cellH;
+        const isFocus = bu.id === focusBuId;
+
+        if (isFocus) {
+          el("polygon", {
+            points: polyPoints(OX, localOy, u0 - 6, v0 - 10, u1 + 6, v1 + 10),
+            fill: "none",
+            stroke: "var(--petrol)",
+            "stroke-width": 2.2,
+            "data-focus-outline": "true"
+          }, gLocal);
+        }
+
+        el("polygon", {
+          points: polyPoints(OX, localOy, u0, v0, u1, v1),
+          fill: "#ffffff",
+          stroke: isFocus ? "var(--petrol)" : "var(--field-stroke)",
+          "stroke-width": isFocus ? 1.5 : 1,
+          "data-bu-plot": bu.id
+        }, gLocal);
+
+        // BU display name from bus[].name (>= 17px, well clear of plot border and focus outline)
+        const labelPt = proj(OX, localOy, u0 + 24, v0 + cellH * 0.70);
+        const buLabel = addText(gLocal, labelPt[0], labelPt[1], bu.name, {
+          font: '"Fira Sans Condensed", sans-serif',
+          size: 17,
+          weight: 600,
+          fill: isFocus ? "var(--petrol)" : "var(--ink)"
+        });
+        buLabel.setAttribute("data-bu-label", bu.id);
+        if (isFocus) buLabel.setAttribute("data-focus-bu-label", "true");
+
+        // Miniature hall plan inside the right half of each BU plot (clears longer display names too)
+        const measuredLabelW = typeof buLabel.getComputedTextLength === "function" ? buLabel.getComputedTextLength() : 36;
+        const miniU0 = Math.min(u1 - 44, Math.max(u0 + 84, u0 + 24 + measuredLabelW + 26));
+        const miniU1 = u1 - 8;
+        const miniW = miniU1 - miniU0;
+        const bandH = (cellH - 16) / familyKeys.length;
+        familyKeys.forEach((fam, fIdx) => {
+          const fc = FAMILIES[fam] || FAMILIES.A;
+          const bv0 = v0 + 8 + fIdx * bandH;
+          const bv1 = bv0 + bandH - 3;
+          const count = localCountsByBu[`${bu.id}:${fam}`] || 0;
+          const fillRatio = Math.min(1, Math.max(0.22, count / 16));
+          el("polygon", {
+            points: polyPoints(OX, localOy, miniU0, bv0, miniU1, bv1),
+            fill: fc.fill,
+            stroke: fc.stroke,
+            "stroke-width": 0.7
+          }, gLocal);
+          // Miniature stands inside the hall band
+          el("polygon", {
+            points: polyPoints(OX, localOy, miniU0 + 3, bv0 + 2, miniU0 + 3 + (miniW - 6) * fillRatio, bv1 - 2),
+            fill: fc.stroke,
+            opacity: 0.75
+          }, gLocal);
+        });
+
+        // Store anchor point inside the mini-hall area (clear of BU labels)
+        buAnchors[bu.id] = proj(OX, localOy, miniU0 + miniW * 0.55, v0 + cellH * 0.35);
+      });
+
+      // ------------------------------------------------------------------
+      // 2. Middle plate: Global marketplace (all domains in family rows)
+      // ------------------------------------------------------------------
+      drawPlate(gGlobal, OX, globalOy, W, globalH, 8, {
+        fill: "#ffffff",
+        stroke: "var(--secondary)"
+      });
+
+      const globalProds = products.filter(p => p.registry.publication === "global");
+      const hallAnchors = {};
+      const gPadU = 18, gPadV = 14, gGapV = 10;
+      const famRowH = (globalH - gPadV * 2 - gGapV * (familyKeys.length - 1)) / familyKeys.length;
+
+      familyKeys.forEach((fam, rIdx) => {
+        const fc = FAMILIES[fam] || FAMILIES.A;
+        const rowDomains = domains.filter(d => d.family === fam);
+        const v0 = gPadV + rIdx * (famRowH + gGapV);
+        const v1 = v0 + famRowH;
+        const gGapU = 10;
+        const hallW = (W - gPadU * 2 - gGapU * Math.max(0, rowDomains.length - 1)) / Math.max(1, rowDomains.length);
+
+        rowDomains.forEach((dom, cIdx) => {
+          const u0 = gPadU + cIdx * (hallW + gGapU);
+          const u1 = u0 + hallW;
+          el("polygon", {
+            points: polyPoints(OX, globalOy, u0, v0, u1, v1),
+            fill: fc.fill,
+            stroke: fc.stroke,
+            "stroke-width": 1.1
+          }, gGlobal);
+
+          // Corner hall-code signal block
+          el("polygon", {
+            points: polyPoints(OX, globalOy, u0, v0, u0 + 18, v0 + 16),
+            fill: fc.stroke
+          }, gGlobal);
+
+          // Aisle 00: global domain products as individual stands
+          const domProducts = globalProds.filter(p => p.spec.domain === dom.hall && p.registry.aisle === 0);
+          const aisle00U0 = u0 + 24;
+          const aisle00U1 = u1 - 8;
+          const aisle00W = aisle00U1 - aisle00U0;
+          const standCount = Math.max(1, domProducts.length);
+          const standGap = 4;
+          const standW = (aisle00W - standGap * (standCount - 1)) / standCount;
+          for (let s = 0; s < standCount; s++) {
+            const su0 = aisle00U0 + s * (standW + standGap);
+            const su1 = su0 + standW;
+            const isClaimsGroup = domProducts[s] && domProducts[s].spec.id === "claims_notification_group";
+            el("polygon", {
+              points: polyPoints(OX, globalOy, su0, v0 + 4, su1, v0 + 20),
+              fill: isClaimsGroup ? "var(--lit)" : "#ffffff",
+              stroke: isClaimsGroup ? "var(--ink)" : fc.stroke,
+              "stroke-width": isClaimsGroup ? 1.5 : 1.3
+            }, gGlobal);
+          }
+
+          // Capability aisle strips below aisle 00
+          const capProds = globalProds.filter(p => p.spec.domain === dom.hall && p.registry.aisle > 0);
+          const caps = dom.capabilities || [];
+          const capGap = 3;
+          const capAreaH = v1 - (v0 + 25) - 4;
+          const stripH = Math.max(4, (capAreaH - capGap * Math.max(0, caps.length - 1)) / Math.max(1, caps.length));
+          caps.forEach((cap, kIdx) => {
+            const sv0 = v0 + 25 + kIdx * (stripH + capGap);
+            const sv1 = sv0 + stripH;
+            const cnt = capProds.filter(p => p.registry.aisle === cap.aisle).length;
+            if (cnt > 0) {
+              const barW = Math.max(20, Math.min(u1 - u0 - 16, (u1 - u0 - 16) * Math.min(1, cnt / 5)));
+              const hasFlagship = capProds.some(p => p.registry.aisle === cap.aisle && p.spec.id === "motor_claims_notification");
+              el("polygon", {
+                points: polyPoints(OX, globalOy, u0 + 8, sv0, u0 + 8 + barW, sv1),
+                fill: hasFlagship ? "var(--lit)" : fc.stroke,
+                opacity: hasFlagship ? 1 : 0.45,
+                stroke: hasFlagship ? "var(--ink)" : fc.stroke,
+                "stroke-width": hasFlagship ? 1.2 : 0.7
+              }, gGlobal);
+            } else {
+              const p1 = proj(OX, globalOy, u0 + 8, (sv0 + sv1) / 2);
+              const p2 = proj(OX, globalOy, u1 - 12, (sv0 + sv1) / 2);
+              el("line", {
+                x1: p1[0].toFixed(1), y1: p1[1].toFixed(1),
+                x2: p2[0].toFixed(1), y2: p2[1].toFixed(1),
+                stroke: fc.ink, "stroke-width": 0.8, "stroke-dasharray": "2 3", opacity: 0.6
+              }, gGlobal);
+            }
+          });
+
+          hallAnchors[dom.hall] = proj(OX, globalOy, (aisle00U0 + aisle00U1) / 2, v0 + 12);
+        });
+      });
+
+      // ------------------------------------------------------------------
+      // 3. Top plate: Registry ledger (records taken from MKT_DATA.products)
+      // ------------------------------------------------------------------
+      drawPlate(gRegistry, OX, regOy, W, regH, 8, {
+        fill: "#ffffff",
+        stroke: "var(--petrol)"
+      });
+
+      const pickLedgerProducts = () => {
+        const picked = [];
+        const used = new Set();
+        const add = p => {
+          if (p && !used.has(p.spec.id)) {
+            used.add(p.spec.id);
+            picked.push(p);
+          }
+        };
+        add(products.find(p => p.spec.id === "motor_claims_notification"));
+        add(products.find(p => p.spec.id === "claims_notification_group"));
+        add(products.find(p => p.registry.publication === "global" && p.spec.domain.startsWith("B") && p.registry.owner_kind === "bu") ||
+            products.find(p => p.registry.publication === "global" && p.spec.domain.startsWith("B")));
+        add(products.find(p => p.registry.publication === "global" && p.spec.domain.startsWith("A") && p.registry.owner_kind === "domain") ||
+            products.find(p => p.registry.publication === "global" && !used.has(p.spec.id)));
+        return picked.slice(0, 4);
+      };
+
+      const ledgerRows = pickLedgerProducts();
+      const rowPadV = 10;
+      const rowGapV = 6;
+      const rowH = (regH - rowPadV * 2 - rowGapV * (ledgerRows.length - 1)) / ledgerRows.length;
+      const standCodeOf = p => `${p.spec.domain}·${String(p.registry.aisle).padStart(2, "0")}·${String(p.registry.stand).padStart(2, "0")}`;
+      const ownerOf = p => p.registry.owner_kind === "domain" ? "Domain" : (buById[p.spec.tenant]?.name || p.spec.tenant);
+
+      ledgerRows.forEach((p, idx) => {
+        const v0 = rowPadV + idx * (rowH + rowGapV);
+        const v1 = v0 + rowH;
+        const vText = v0 + rowH * 0.72;
+        const isLit = idx < 2;
+        const fc = FAMILIES[p.spec.domain[0]] || FAMILIES.A;
+
+        // Row surface
+        el("polygon", {
+          points: polyPoints(OX, regOy, 14, v0, W - 14, v1),
+          fill: isLit ? "var(--lit-wash)" : "#ffffff",
+          stroke: isLit ? "var(--lit-edge)" : "var(--rule)",
+          "stroke-width": isLit ? 1.2 : 1,
+          "data-ledger-row": idx
+        }, gRegistry);
+
+        if (isLit) {
+          el("polygon", {
+            points: polyPoints(OX, regOy, 14, v0, 24, v1),
+            fill: "var(--lit)",
+            stroke: "var(--lit-edge)",
+            "stroke-width": 0.9
+          }, gRegistry);
+        }
+
+        // Hall colour swatch
+        el("polygon", {
+          points: polyPoints(OX, regOy, 30, v0 + 9, 44, v1 - 9),
+          fill: fc.stroke
+        }, gRegistry);
+
+        // Stand code (Fira Mono 17px, clear of slanted swatch)
+        const ptCode = proj(OX, regOy, 68, vText);
+        const codeNode = addText(gRegistry, ptCode[0], ptCode[1], standCodeOf(p), {
+          font: '"Fira Mono", monospace',
+          size: 17,
+          fill: "var(--ink)"
+        });
+        codeNode.setAttribute("data-ledger-row-item", idx);
+
+        // Full untruncated product name (Fira Sans 17px 500)
+        const ptName = proj(OX, regOy, 172, vText);
+        const nameNode = addText(gRegistry, ptName[0], ptName[1], p.spec.name, {
+          font: '"Fira Sans", sans-serif',
+          size: 17,
+          weight: 500,
+          fill: "var(--ink)"
+        });
+        nameNode.setAttribute("data-ledger-row-item", idx);
+        nameNode.setAttribute("data-ledger-name", p.spec.id);
+
+        // Owner (Fira Sans Condensed 17px)
+        const ptOwner = proj(OX, regOy, 540, vText);
+        const ownerNode = addText(gRegistry, ptOwner[0], ptOwner[1], ownerOf(p), {
+          font: '"Fira Sans Condensed", sans-serif',
+          size: 17,
+          weight: 500,
+          fill: "var(--secondary)"
+        });
+        ownerNode.setAttribute("data-ledger-row-item", idx);
+
+        // Quality meter bar in plate coordinates (strictly inside row outline)
+        const meterU0 = 626, meterU1 = W - 24;
+        const score = Math.max(0, Math.min(100, (p.registry.health && p.registry.health.dq_score) || 90));
+        el("polygon", {
+          points: polyPoints(OX, regOy, meterU0, v0 + 17, meterU1, v1 - 17),
+          fill: "var(--meter-track)",
+          stroke: "var(--field-stroke)",
+          "stroke-width": 0.8,
+          "data-ledger-row-item": idx
+        }, gRegistry);
+        el("polygon", {
+          points: polyPoints(OX, regOy, meterU0, v0 + 17, meterU0 + (meterU1 - meterU0) * (score / 100), v1 - 17),
+          fill: "var(--petrol)"
+        }, gRegistry);
+      });
+
+      // ------------------------------------------------------------------
+      // 4. Vertical petrol connectors: "parts" (Local -> Global) and "listed" (Both -> Registry)
+      // ------------------------------------------------------------------
+      const drawConnectorPill = (parent, x, y, text) => {
+        const w = text.length * 8 + 18;
+        el("rect", {
+          x: (x - w / 2).toFixed(1),
+          y: (y - 16).toFixed(1),
+          width: w,
+          height: 22,
+          fill: "var(--paper)",
+          stroke: "var(--rule)",
+          "stroke-width": 1
+        }, parent);
+        addText(parent, x, y, text, {
+          font: '"Fira Sans Condensed", sans-serif',
+          size: 17,
+          weight: 600,
+          fill: "var(--petrol)",
+          anchor: "middle"
+        });
+      };
+
+      // Pick real BU-part connections from top-row BU plots so vertical connectors never cross any BU code
+      const partCandidates = [];
+      const seenPartOes = new Set();
+      for (const p of products) {
+        if (p.registry.owner_kind === "domain" && Array.isArray(p.registry.parts)) {
+          for (const part of p.registry.parts) {
+            if (!seenPartOes.has(part.bu) && buAnchors[part.bu] && hallAnchors[p.spec.domain]) {
+              seenPartOes.add(part.bu);
+              partCandidates.push({ bu: part.bu, hall: p.spec.domain });
+            }
+          }
+        }
+      }
+      const topRowCandidates = partCandidates.filter(c => buRowById[c.bu] === 0);
+      const chosenParts = (topRowCandidates.length >= 2 ? topRowCandidates : partCandidates)
+        .sort((a, b) => buAnchors[a.bu][0] - buAnchors[b.bu][0])
+        .slice(0, 4);
+
+      const partsBusY = 522;
+      const partsXs = chosenParts.map(({ bu }) => buAnchors[bu][0]);
+      // Riser targets up into Global marketplace (strictly inside Global plate's bottom-front span)
+      const globalBottomLeftX = proj(OX, globalOy, 40, globalH)[0];
+      const globalBottomRightX = proj(OX, globalOy, W - 40, globalH)[0];
+      const globalUpXs = [0.22, 0.45, 0.68, 0.90].map(t => globalBottomLeftX + t * (globalBottomRightX - globalBottomLeftX));
+      const busMinX = Math.min(...partsXs, ...globalUpXs);
+      const busMaxX = Math.max(...partsXs, ...globalUpXs);
+      if (partsXs.length) {
+        // Horizontal collector bus between Local and Global
+        el("line", {
+          x1: busMinX.toFixed(1), y1: partsBusY,
+          x2: busMaxX.toFixed(1), y2: partsBusY,
+          stroke: "var(--petrol)", "stroke-width": 1.6
+        }, gParts);
+      }
+      chosenParts.forEach(({ bu }) => {
+        const pFrom = buAnchors[bu];
+        // Riser from top-row BU mini-hall up to bus
+        el("line", {
+          x1: pFrom[0].toFixed(1), y1: pFrom[1].toFixed(1),
+          x2: pFrom[0].toFixed(1), y2: partsBusY,
+          stroke: "var(--petrol)", "stroke-width": 1.6
+        }, gParts);
+        el("circle", { cx: pFrom[0].toFixed(1), cy: pFrom[1].toFixed(1), r: 3.5, fill: "var(--petrol)" }, gParts);
+      });
+      const globalBotY = globalOy + globalH * VSCALE + 8;
+      globalUpXs.forEach(xVal => {
+        el("line", {
+          x1: xVal.toFixed(1), y1: partsBusY,
+          x2: xVal.toFixed(1), y2: globalBotY.toFixed(1),
+          stroke: "var(--petrol)", "stroke-width": 1.6
+        }, gParts);
+        el("circle", { cx: xVal.toFixed(1), cy: globalBotY.toFixed(1), r: 3.2, fill: "var(--petrol)" }, gParts);
+      });
+      drawConnectorPill(gParts, (globalUpXs[1] + globalUpXs[2]) / 2, partsBusY + 5, "parts");
+
+      // "listed" conduits: both Local marketplaces (labelled left conduit) and Global marketplace rise into Registry
+      const listedBusY = 346;
+      const listedXs = [324, 562, 772];
+      const localEdgeLeft = proj(OX, localOy, 0, localH * 0.48);
+      const flankX = 86;
+      // Left conduit from Local marketplaces joins the "listed" bus
+      el("path", {
+        d: `M ${localEdgeLeft[0].toFixed(1)} ${localEdgeLeft[1].toFixed(1)} H ${flankX} V ${listedBusY} H ${listedXs[listedXs.length - 1]}`,
+        fill: "none",
+        stroke: "var(--petrol)",
+        "stroke-width": 1.6
+      }, gListed);
+      el("circle", { cx: localEdgeLeft[0].toFixed(1), cy: localEdgeLeft[1].toFixed(1), r: 3.5, fill: "var(--petrol)" }, gListed);
+      listedXs.forEach(xVal => {
+        const yBot = globalOy + 18;
+        const yTop = regOy + regH * VSCALE + 8;
+        el("line", {
+          x1: xVal, y1: yBot,
+          x2: xVal, y2: yTop.toFixed(1),
+          stroke: "var(--petrol)",
+          "stroke-width": 1.6
+        }, gListed);
+        el("circle", { cx: xVal, cy: yBot, r: 3.5, fill: "var(--petrol)" }, gListed);
+        el("circle", { cx: xVal, cy: yTop.toFixed(1), r: 3.2, fill: "var(--petrol)" }, gListed);
+      });
+      drawConnectorPill(gListed, flankX, 434, "listed");
+      drawConnectorPill(gListed, 443, listedBusY + 5, "listed");
+
+      // ------------------------------------------------------------------
+      // 5. Continuous horizontal leader lines from each plate into its callout rule
+      // ------------------------------------------------------------------
+      const regRight = proj(OX, regOy, W, 45);
+      const globalRight = proj(OX, globalOy, W, 50);
+      const localRight = proj(OX, localOy, W, 61);
+      drawLeader(gLeaders, regRight[0], 214.75, 1036, 214.75);
+      drawLeader(gLeaders, globalRight[0], 390.75, 1036, 390.75);
+      drawLeader(gLeaders, localRight[0], 570.75, 1036, 570.75);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,1259 @@
+:root {
+  color-scheme: light;
+  --paper: #f4f7fb;
+  --panel: #ffffff;
+  --ink: #10232b;
+  --secondary: #4f6470;
+  --rule: #dfe7ee;
+  --petrol: #0c3a46;
+  --petrol-hover: color-mix(in srgb, var(--petrol) 88%, white);
+  --rail-text: #e6f2f2;
+  --rail-muted: color-mix(in srgb, white 75%, var(--petrol));
+  --rail-rule: color-mix(in srgb, white 22%, var(--petrol));
+  /* One petrol ramp supplies every neutral interaction and field surface. */
+  --neutral-50: color-mix(in srgb, var(--petrol) 3%, white);
+  --neutral-100: color-mix(in srgb, var(--petrol) 6%, white);
+  --neutral-200: color-mix(in srgb, var(--petrol) 10%, white);
+  --neutral-300: color-mix(in srgb, var(--petrol) 20%, white);
+  --neutral-400: color-mix(in srgb, var(--petrol) 40%, white);
+  --neutral-500: color-mix(in srgb, var(--petrol) 60%, white);
+  --hover-wash: var(--neutral-50);
+  --pressed-wash: var(--neutral-100);
+  --table-head: var(--neutral-100);
+  --field-stroke: var(--neutral-500);
+  --meter-track: var(--neutral-200);
+  --code-ground: var(--neutral-50);
+  --lit: #ffe14d;
+  --lit-wash: color-mix(in srgb, var(--lit) 22%, white);
+  --hall-a: #2f6fe4;
+  --hall-a-tint: color-mix(in srgb, var(--hall-a) 14%, white);
+  --hall-a-ink: #17478f;
+  --hall-b: #12a27a;
+  --hall-b-tint: color-mix(in srgb, var(--hall-b) 14%, white);
+  --hall-b-ink: #075c46;
+  --hall-c: #f0553c;
+  --hall-c-tint: color-mix(in srgb, var(--hall-c) 14%, white);
+  --hall-c-ink: #9d2f20;
+  --hall-d: #f2a516;
+  --hall-d-tint: color-mix(in srgb, var(--hall-d) 14%, white);
+  --hall-d-ink: #76500a;
+  --hall-e: #8a5ff0;
+  --hall-e-tint: color-mix(in srgb, var(--hall-e) 14%, white);
+  --hall-e-ink: #5834a4;
+  --hall-code-dark: #071012;
+  --success: #25673f;
+  --warning: #8b5200;
+  --critical: #b3261e;
+  --critical-deep: #8f1d17;
+  --success-wash: color-mix(in srgb, var(--success) 8%, white);
+  --critical-wash: color-mix(in srgb, var(--critical) 5%, white);
+  --warning-wash: color-mix(in srgb, var(--warning) 6%, white);
+  --radius-control: 8px;
+  --radius-small: 6px;
+  --radius-panel: 12px;
+  --radius-popover: 14px;
+  --radius-node: 10px;
+  --radius-tile: 6px;
+  --radius-strip: 999px;
+  --lit-edge: var(--petrol);
+  font-family: "Fira Sans", sans-serif;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--paper);
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--lit) 45%, transparent);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 1600px;
+  height: 900px;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.art-canvas {
+  position: relative;
+  width: 1600px;
+  height: 900px;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+/* Sheet header: title flush left, sheet title-block stamp flush right (no kicker above h1). */
+.art-header {
+  position: absolute;
+  top: 48px;
+  left: 48px;
+  right: 48px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.art-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.art-title {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 56px;
+  font-weight: 500;
+  line-height: 1.06;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.art-stamp {
+  border-radius: var(--radius-small);
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  margin-top: 4px;
+  background: var(--petrol);
+  color: var(--rail-text);
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.art-stamp svg {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  stroke: currentColor;
+  fill: none;
+}
+
+.art-lede {
+  margin: 10px 0 0;
+  max-width: 1504px;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--secondary);
+}
+
+.art-lede.balanced {
+  max-width: 1320px;
+  text-wrap: balance;
+}
+
+.art-svg {
+  position: absolute;
+  inset: 0;
+  width: 1600px;
+  height: 900px;
+  display: block;
+}
+
+.art-footer {
+  position: absolute;
+  left: 48px;
+  right: 48px;
+  bottom: 48px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--secondary);
+}
+
+/* Shared editorial callout typography */
+.callout-heading {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 25px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.callout-body {
+  margin: 6px 0 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.34;
+  color: var(--secondary);
+}
+
+/* Family colour utility classes */
+.family-A {
+  --hall: var(--hall-a);
+  --tint: var(--hall-a-tint);
+  --hall-ink: var(--hall-a-ink);
+  --hall-code-fg: #ffffff;
+}
+
+.family-B {
+  --hall: var(--hall-b);
+  --tint: var(--hall-b-tint);
+  --hall-ink: var(--hall-b-ink);
+  --hall-code-fg: var(--hall-code-dark);
+}
+
+.family-C {
+  --hall: var(--hall-c);
+  --tint: var(--hall-c-tint);
+  --hall-ink: var(--hall-c-ink);
+  --hall-code-fg: var(--hall-code-dark);
+}
+
+.family-D {
+  --hall: var(--hall-d);
+  --tint: var(--hall-d-tint);
+  --hall-ink: var(--hall-d-ink);
+  --hall-code-fg: var(--hall-code-dark);
+}
+
+.family-E {
+  --hall: var(--hall-e);
+  --tint: var(--hall-e-tint);
+  --hall-ink: var(--hall-e-ink);
+  --hall-code-fg: var(--hall-code-dark);
+}
+
+/* Stand-code chip, shared with the acrylic hall plates. */
+.stand-chip {
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  outline: 1px solid var(--panel);
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--panel);
+  border: 1px solid var(--field-stroke);
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.stand-chip .hall-code {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 3px 7px;
+  background: var(--hall);
+  color: var(--hall-code-fg);
+  font-weight: 700;
+}
+
+.stand-chip .code-rest {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  color: var(--ink);
+  font-family: "Fira Mono", monospace;
+  font-size: 17px;
+  font-weight: 400;
+}
+
+.stand-chip.large .hall-code {
+  min-width: 52px;
+  padding: 7px 11px;
+  font-size: 24px;
+}
+
+.stand-chip.large .code-rest {
+  padding: 7px 12px;
+  font-size: 22px;
+}
+
+/* Vision page right-side callouts */
+.vision-callouts {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1600px;
+  height: 900px;
+  pointer-events: none;
+}
+
+.vision-callout {
+  position: absolute;
+  left: 1036px;
+  width: 516px;
+  padding-top: 8px;
+  border-top: 1.5px solid var(--petrol);
+}
+
+.vision-base-labels {
+  position: absolute;
+  top: 718px;
+  left: 1036px;
+  width: 516px;
+}
+
+/* Anatomy page layout */
+.anatomy-col-head {
+  position: absolute;
+  margin: 0;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--petrol);
+}
+
+.anatomy-stand-plate {
+  border-radius: var(--radius-panel);
+  position: absolute;
+  left: 322px;
+  top: 256px;
+  width: 318px;
+  min-height: 462px;
+  padding: 16px;
+  background: var(--tint);
+  border: 2px solid var(--hall);
+  display: flex;
+  flex-direction: column;
+}
+
+.anatomy-stand-inner {
+  border-radius: var(--radius-control);
+  margin-top: 14px;
+  padding: 14px 12px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.anatomy-product-name {
+  margin: 14px 0 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.18;
+  color: var(--ink);
+}
+
+.anatomy-spec-list {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0;
+}
+
+.anatomy-spec-list dt,
+.anatomy-spec-list dd {
+  margin: 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 17px;
+  line-height: 1.25;
+}
+
+.anatomy-spec-list dt:last-of-type,
+.anatomy-spec-list dd:last-of-type {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.anatomy-spec-list dt:first-of-type,
+.anatomy-spec-list dd:first-of-type {
+  padding-top: 0;
+}
+
+.anatomy-spec-list dt {
+  padding-right: 10px;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.anatomy-spec-list dd {
+  font-family: "Fira Sans", sans-serif;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.anatomy-spec-list dd.mono {
+  font-family: "Fira Mono", monospace;
+  font-size: 17px;
+  font-weight: 400;
+}
+
+.anatomy-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--success);
+  font-weight: 600;
+}
+
+.anatomy-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  display: inline-block;
+}
+
+.anatomy-inputs {
+  position: absolute;
+  left: 48px;
+  top: 256px;
+  width: 236px;
+  height: 462px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.anatomy-input-stand {
+  border-radius: var(--radius-panel);
+  padding: 14px 14px 15px;
+  background: var(--tint);
+  border: 1.5px solid var(--hall);
+}
+
+.anatomy-input-name {
+  margin: 9px 0 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.22;
+  color: var(--ink);
+}
+
+.anatomy-input-owner {
+  margin: 4px 0 0;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--hall-ink);
+}
+
+.anatomy-ports {
+  position: absolute;
+  left: 684px;
+  top: 214px;
+  width: 556px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.anatomy-port-drawer {
+  border-radius: var(--radius-panel);
+  padding: 13px 16px 14px;
+  background: var(--panel);
+  border: 1.5px solid var(--field-stroke);
+}
+
+.anatomy-port-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.anatomy-port-icon {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  stroke: var(--petrol);
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.anatomy-port-name {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.18;
+  color: var(--ink);
+}
+
+.anatomy-port-head .stand-chip {
+  margin-left: auto;
+}
+
+.anatomy-port-contract {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.odcs-tag {
+  border-radius: var(--radius-small);
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  background: var(--petrol);
+  color: #ffffff;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.contract-id-text {
+  font-family: "Fira Mono", monospace;
+  font-size: 17px;
+  font-weight: 400;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.anatomy-port-copy {
+  margin: 7px 0 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.28;
+  color: var(--secondary);
+}
+
+.anatomy-read-by {
+  border-radius: var(--radius-panel);
+  position: absolute;
+  left: 1288px;
+  top: 256px;
+  width: 264px;
+  min-height: 462px;
+  padding: 20px 18px 22px;
+  background: var(--panel);
+  border: 1.5px solid var(--field-stroke);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.reader-bars {
+  display: grid;
+  grid-template-columns: auto minmax(64px, 1fr) auto;
+  align-items: center;
+  gap: 18px 12px;
+}
+
+.reader-row {
+  display: contents;
+}
+
+.reader-bu {
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.reader-track {
+  height: 14px;
+  background: var(--meter-track);
+  position: relative;
+}
+
+.reader-fill {
+  display: block;
+  height: 100%;
+  background: var(--petrol);
+}
+
+.reader-count {
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  text-align: right;
+}
+
+.reader-sub {
+  margin: 14px 0 0;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.reader-queries {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--rule);
+}
+
+.reader-queries-num {
+  margin: 0;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 38px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.08;
+  color: var(--petrol);
+}
+
+.reader-queries-label {
+  margin: 6px 0 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--secondary);
+}
+
+/* Journey page layout */
+.stand-chip.mini {
+  font-size: 17px;
+}
+
+.stand-chip.mini .hall-code {
+  min-width: 28px;
+  padding: 1px 5px;
+  font-size: 17px;
+}
+
+.stand-chip.mini .code-rest {
+  padding: 1px 6px;
+  font-size: 17px;
+}
+
+.journey-screens {
+  position: absolute;
+  left: 48px;
+  top: 198px;
+  width: 1504px;
+  height: 248px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+
+.journey-screen-find {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mini-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--panel);
+  border: 1px solid var(--field-stroke);
+  border-radius: var(--radius-control);
+  font-family: "Fira Sans", sans-serif;
+  font-size: 17px;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.mini-search-icon {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  stroke: var(--secondary);
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mini-search-count {
+  margin-left: auto;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--petrol);
+  white-space: nowrap;
+}
+
+.journey-hall {
+  border-radius: var(--radius-panel);
+  flex: 1 1 auto;
+  padding: 8px 12px 10px;
+  background: var(--tint);
+  border: 1.5px solid var(--hall);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.journey-hall-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.journey-hall-badge {
+  border-radius: var(--radius-small);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 1px 6px;
+  background: var(--hall);
+  color: var(--hall-code-fg);
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.journey-hall-name {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.journey-hall-total {
+  margin-left: auto;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--hall-ink);
+}
+
+.journey-aisle {
+  margin-top: 3px;
+}
+
+.journey-aisle-label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  line-height: 1.15;
+}
+
+.journey-aisle-num {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--hall-ink);
+  flex: 0 0 auto;
+}
+
+.journey-aisle-name {
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.journey-aisle-strip {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 12px;
+}
+
+.journey-aisle-strip.is-empty {
+  height: 12px;
+}
+
+.journey-aisle-empty-line {
+  width: 100%;
+  height: 0;
+  border-top: 1.5px dotted var(--hall-ink);
+}
+
+.journey-stand-cell {
+  border-radius: var(--radius-small);
+  height: 9px;
+  background: var(--panel);
+  border: 1px solid var(--hall);
+}
+
+.journey-stand-cell.is-domain {
+  height: 11px;
+  border: 2px solid var(--hall);
+}
+
+.journey-stand-cell.is-lit {
+  background: var(--lit);
+  border: 2px solid var(--ink);
+}
+
+.journey-screen-panel {
+  border-radius: var(--radius-panel);
+  padding: 10px 13px 11px;
+  background: var(--panel);
+  border: 1.5px solid var(--field-stroke);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mini-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.mini-panel-title {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mini-panel-head .stand-chip {
+  margin-left: auto;
+}
+
+.mini-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  stroke: var(--petrol);
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Station 2 miniature: Product header + port list */
+.mini-prod-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mini-prod-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.mini-prod-owner {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.mini-cert {
+  border-radius: var(--radius-small);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--secondary);
+}
+
+.mini-cert-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  stroke: var(--petrol);
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mini-prod-name {
+  margin: 6px 0 0;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--rule);
+  font-family: "Fira Sans", sans-serif;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mini-port-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  justify-content: space-between;
+}
+
+.mini-port-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.mini-port-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.mini-port-name {
+  font-family: "Fira Sans", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mini-port-row .stand-chip {
+  margin-left: auto;
+}
+
+/* Station 3 miniature: Request panel */
+.mini-req-ports {
+  display: flex;
+  flex-direction: column;
+}
+
+.mini-req-port {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.mini-checkbox {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border: 1.5px solid var(--field-stroke);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mini-checkbox.is-checked {
+  background: var(--petrol);
+  border-color: var(--petrol);
+}
+
+.mini-checkbox svg {
+  width: 14px;
+  height: 14px;
+  stroke: #ffffff;
+  fill: none;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mini-req-port .stand-chip {
+  margin-left: auto;
+}
+
+.mini-field-label {
+  margin: 8px 0 4px;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--secondary);
+}
+
+.mini-field-box {
+  padding: 5px 9px;
+  background: var(--panel);
+  border: 1px solid var(--field-stroke);
+  border-radius: var(--radius-control);
+  font-family: "Fira Sans", sans-serif;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mini-btn-row {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.mini-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 14px;
+  background: var(--petrol);
+  border: 1px solid var(--petrol);
+  border-radius: var(--radius-control);
+  color: #ffffff;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* Station 4 miniature: Pull request card */
+.mini-pr-branch {
+  margin-top: 9px;
+  padding: 5px 8px;
+  background: var(--code-ground);
+  border: 1px solid var(--rule);
+  font-family: "Fira Mono", monospace;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.24;
+  color: var(--ink);
+}
+
+.mini-pr-file {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Fira Mono", monospace;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mini-pr-checks-wrap {
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--rule);
+}
+
+.mini-pr-checks-head {
+  margin: 0 0 6px;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--success);
+}
+
+.mini-pr-checks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mini-check-pill {
+  border-radius: var(--radius-small);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  background: var(--panel);
+  border: 1.5px solid var(--field-stroke);
+  color: var(--success);
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.mini-check-pill svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  stroke: var(--success);
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.journey-cards {
+  position: absolute;
+  left: 48px;
+  top: 496px;
+  width: 1504px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+
+.journey-card {
+  border-radius: var(--radius-panel);
+  padding: 11px 15px 12px;
+  background: var(--panel);
+  border: 1.5px solid var(--field-stroke);
+  display: flex;
+  flex-direction: column;
+}
+
+.journey-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.journey-step-num {
+  border-radius: var(--radius-small);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  background: var(--petrol);
+  color: #ffffff;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 28px;
+}
+
+.journey-card h2 {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 25px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+.journey-card p {
+  margin: 8px 0 10px;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.32;
+  color: var(--secondary);
+}
+
+.journey-ends {
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: nowrap;
+}
+
+.journey-ends-label {
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.journey-sys-tag {
+  border-radius: var(--radius-small);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  background: var(--table-head);
+  border: 1px solid var(--field-stroke);
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.22;
+  color: var(--petrol);
+  white-space: nowrap;
+}
+
+.journey-band {
+  position: absolute;
+  left: 48px;
+  right: 48px;
+  bottom: 48px;
+  padding-top: 10px;
+  border-top: 2px solid var(--petrol);
+}
+
+.journey-band-title {
+  margin: 0 0 8px;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--petrol);
+}
+
+.journey-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.journey-slot {
+  border-radius: var(--radius-panel);
+  padding: 8px 14px 9px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+}
+
+.journey-slot h3 {
+  margin: 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.journey-slot p {
+  margin: 3px 0 0;
+  font-family: "Fira Sans", sans-serif;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--secondary);
+}
+
+.art-svg rect { rx: var(--radius-small); ry: var(--radius-small); }
+.art-svg polygon { stroke-linejoin: round; }
+.reader-track, .reader-fill { border-radius: var(--radius-control); }

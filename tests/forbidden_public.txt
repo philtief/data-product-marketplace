@@ -1,0 +1,20 @@
+# Generic release checks only. Fields: category, case, regex (tab separated).
+# Internal app and space routes, identity references and private glossary schemes.
+internal	i	\b(?:apps|spaces)/(?:internal|private)[-_/][a-z0-9_-]+
+internal	cs	\b(?!ACCESS-REQ-)[A-Z]{2,8}-REQ-[0-9]+\b|\b[A-Z]{1,6}(?:IAM|IDM)\b
+internal	i	\b(?!glossary://)[a-z]{3,8}://term/
+# Structured customer namespaces, use-case code names, comparisons and personal credits.
+# Actual entity, system, product and person names stay in the private release map.
+internal	i	\b(?:customer|client)[_-](?:group|entity|tenant)[_-][a-z0-9_-]+\b
+internal	i	\b(?:use[_-]?case|programme|program)[_-](?:internal|private|customer)[_-][a-z0-9_-]+\b
+internal	i	\b(?:competitor|commercial[_-]marketplace)\s*[:=]\s*["']?[a-z0-9]
+internal	cs	(?m)^(?:Author|Contact|Maintainer):\s+(?!Databricks\b)[A-Z][a-z]+(?: [A-Z][a-z]+)+\b
+secrets	cs	dapi[0-9a-f]{32}
+secrets	cs	(?:AKIA|ASIA)[0-9A-Z]{16}
+secrets	cs	eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.
+secrets	cs	-----BEGIN [A-Z ]*PRIVATE KEY-----
+secrets	i	(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*["'][^"'\s]{8,}
+secrets	i	[A-Za-z0-9._%+-]+@(?!example\.(?:com|org)\b)[A-Za-z0-9.-]+\.[a-z]{2,}
+internal	i	\.(?:cloud\.databricks\.com|azuredatabricks\.net)|databricksapps\.com
+internal	cs	\bgo/[a-z][\w/-]*
+internal	i	slack\.com/archives|/(?:Users|home)/[^/\s]+/(?:work|projects)/

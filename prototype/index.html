@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0c3a46">
+  <title>Find · Data Marketplace</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="data.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-definitions" aria-hidden="true">
+    <defs>
+      <symbol id="i-plan" viewBox="0 0 20 20"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z"/></symbol>
+      <symbol id="i-group" viewBox="0 0 20 20"><path d="M2 3h16v14H2zM2 8h16M7 3v14M12 3v14M2 12h16"/></symbol>
+      <symbol id="i-store" viewBox="0 0 20 20"><path d="M3 9v9h14V9M2 6l2-4h12l2 4v3H2zM7 18v-6h6v6M6 6v3M10 6v3M14 6v3"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2l7 3v5c0 4-4 7-7 8-3-1-7-4-7-8V5zM6 10l3 3 5-6"/></symbol>
+      <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l5 5"/></symbol>
+      <symbol id="i-external" viewBox="0 0 20 20"><path d="M11 3h6v6M17 3l-9 9M8 3H3v14h14v-5"/></symbol>
+      <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 5v1"/></symbol>
+      <symbol id="i-ask" viewBox="0 0 20 20"><path d="M3 3h14v11H8l-5 4zM6 7h8M6 10h5"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 20 20"><path d="M5 7l5 5 5-5"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 20 20"><path d="M3 10h14M12 5l5 5-5 5"/></symbol>
+      <symbol id="i-back" viewBox="0 0 20 20"><path d="M17 10H3M8 5l-5 5 5 5"/></symbol>
+      <symbol id="i-close" viewBox="0 0 20 20"><path d="M4 4l12 12M16 4L4 16"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 3v14M3 10h14"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 20 20"><path d="M2 5h16M2 10h16M2 15h16"/></symbol><symbol id="i-filter" viewBox="0 0 20 20"><path d="M3 5h14M6 10h8M8.5 15h3"/></symbol>
+      <symbol id="i-table" viewBox="0 0 20 20"><path d="M2 3h16v14H2zM2 8h16M7 8v9M12 8v9M2 12h16"/></symbol>
+      <symbol id="i-view" viewBox="0 0 20 20"><path d="M2 10s3.5-5.5 8-5.5S18 10 18 10s-3.5 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.5"/></symbol>
+      <symbol id="i-service" viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="6" rx="1"/><rect x="3" y="11" width="14" height="6" rx="1"/><path d="M6 6h2M6 14h2M11 6h3M11 14h3"/></symbol>
+      <symbol id="i-kpi" viewBox="0 0 20 20"><path d="M3 17V9h3v8M9 17V3h3v14M15 17v-6h3v6M1 17h18"/></symbol>
+      <symbol id="i-file" viewBox="0 0 20 20"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 11h6M7 14h6"/></symbol>
+      <symbol id="i-function" viewBox="0 0 20 20"><path d="M14 3h-3c-2 0-3 2-3 4l-1 6c0 3-1 4-4 4M4 8h9M13 11l5 6M18 11l-5 6"/></symbol>
+      <symbol id="i-model" viewBox="0 0 20 20"><path d="M5 5h10v10H5zM8 1v4M12 1v4M8 15v4M12 15v4M1 8h4M1 12h4M15 8h4M15 12h4M8 8h4v4H8z"/></symbol>
+      <symbol id="i-retrieval" viewBox="0 0 20 20"><circle cx="8" cy="8" r="5"/><path d="M12 12l6 6M5 8h6M8 5v6"/></symbol>
+      <symbol id="i-mcp" viewBox="0 0 20 20"><path d="M5 2v5M15 2v5M3 7h14v3a7 7 0 01-7 7v2M7 3h6M7 10h6"/></symbol>
+      <symbol id="i-share" viewBox="0 0 20 20"><circle cx="4" cy="10" r="2.5"/><circle cx="15" cy="4" r="2.5"/><circle cx="15" cy="16" r="2.5"/><path d="M6 9l7-4M6 11l7 4"/></symbol>
+      <symbol id="i-topic" viewBox="0 0 20 20"><path d="M2 6h12M11 3l3 3-3 3M6 14h12M15 11l3 3-3 3"/></symbol>
+      <symbol id="i-graph" viewBox="0 0 20 20"><path d="M2 8h5v5H2zM13 2h5v5h-5zM13 13h5v5h-5zM7 10h3V5h3M10 10v5h3"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 20 20"><path d="M7 7h10v11H7zM3 13V2h10v3"/></symbol>
+      <symbol id="i-check" viewBox="0 0 20 20"><path d="M3 10l5 5L17 5"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 20 20"><path d="M10 2l9 16H1zM10 7v5M10 14v1"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l4 2"/></symbol>
+      <symbol id="i-watch" viewBox="0 0 20 20"><path d="M4 13V8a6 6 0 0112 0v5l2 2H2zM8 18h4"/></symbol>
+      <symbol id="i-code" viewBox="0 0 20 20"><path d="M6 5l-5 5 5 5M14 5l5 5-5 5M12 2L8 18"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 20 20"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5"/></symbol>
+      <symbol id="i-branch" viewBox="0 0 20 20"><circle cx="5" cy="4" r="2"/><circle cx="5" cy="16" r="2"/><circle cx="15" cy="4" r="2"/><path d="M5 6v8M15 6v2c0 4-10 0-10 6"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 20 20"><path d="M4 9h12v9H4zM6 9V6a4 4 0 018 0v3M10 12v3"/></symbol>
+      <symbol id="i-star" viewBox="0 0 20 20"><path d="M10 2.5l2.3 4.7 5.2.7-3.8 3.6.9 5.2L10 14.2 5.4 16.7l.9-5.2-3.8-3.6 5.2-.7z"/></symbol>
+      <symbol id="i-tasks" viewBox="0 0 20 20"><path d="M3 5l2 2 3-3M11 5h6M3 10l2 2 3-3M11 10h6M3 15l2 2 3-3M11 15h6"/></symbol>
+      <symbol id="i-guide" viewBox="0 0 20 20"><path d="M2 4h6a2 2 0 012 2v11a2 2 0 00-2-2H2zM18 4h-6a2 2 0 00-2 2v11a2 2 0 012-2h6z"/></symbol>
+      <symbol id="i-mine" viewBox="0 0 20 20"><path d="M2 7h16v10H2zM6 7V4h8v3M2 11h16"/></symbol>
+    </defs>
+  </svg>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <aside class="rail" id="rail" aria-label="Main navigation">
+    <a class="brand" id="brand-link" href="#/mine" aria-label="Data Marketplace home"><svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M2 2h9v9H2zM17 2h9v9h-9zM2 17h9v9H2zM17 17h9v9h-9z" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 11v6M21.5 11v6M11 6.5h6M11 21.5h6" stroke="currentColor" stroke-width="1.5"/></svg><span>Data <br>Marketplace</span></a>
+    <button class="mobile-menu icon-button" id="menu-button" aria-label="Open navigation" aria-expanded="false" aria-controls="rail-links"><svg class="icon"><use href="#i-menu"/></svg></button>
+    <div class="rail-links" id="rail-links">
+      <nav>
+        <a href="#/mine" data-nav="mine" aria-label="My products" title="My products"><svg class="icon"><use href="#i-mine"/></svg><span>My products</span></a>
+        <a href="#/kpis" data-nav="kpis" aria-label="KPIs" title="KPIs" hidden><svg class="icon"><use href="#i-kpi"/></svg><span>KPIs</span></a>
+        <a href="#/find" data-nav="find" aria-label="Find" title="Find"><svg class="icon"><use href="#i-plan"/></svg><span>Find</span></a>
+        <a href="#/group" data-nav="group" aria-label="Group view" title="Group view"><svg class="icon"><use href="#i-group"/></svg><span>Group view</span></a>
+        <a href="#/bu/BU-A" data-nav="bu" aria-label="My BU" title="My BU"><svg class="icon"><use href="#i-store"/></svg><span>My BU</span></a>
+        <a href="#/governance" data-nav="governance" aria-label="Governance" title="Governance"><svg class="icon"><use href="#i-shield"/></svg><span>Governance</span></a>
+      </nav>
+      <div class="rail-bottom">
+        <a href="#/tasks" data-nav="tasks" aria-label="My tasks" title="My tasks"><svg class="icon"><use href="#i-tasks"/></svg><span>My tasks</span></a>
+        <a href="#/requests" data-nav="requests" aria-label="My requests" title="My requests"><svg class="icon"><use href="#i-clock"/></svg><span>My requests</span></a>
+        <a href="https://access.example/requests" target="_blank" rel="noopener" aria-label="Requests in access management" title="Requests in access management"><svg class="icon"><use href="#i-external"/></svg><span>Requests in access management</span></a>
+        <a href="#/guide" data-nav="guide" aria-label="Guide" title="Guide"><svg class="icon"><use href="#i-guide"/></svg><span>Guide</span></a>
+        <a href="#/about" data-nav="about" aria-label="About this prototype" title="About this prototype"><svg class="icon"><use href="#i-info"/></svg><span>About this prototype</span></a>
+        <div class="persona-picker" id="persona-picker">
+          <span class="persona-caption" aria-hidden="true">View as</span>
+          <button type="button" class="persona-trigger" id="persona-trigger" data-current-role="owner" aria-haspopup="menu" aria-expanded="false" aria-controls="persona-popover" aria-label="View as, Product owner, BU A" title="View as, Product owner, BU A">
+            <span class="user-monogram" id="persona-monogram">P</span>
+            <span class="persona-text"><strong id="persona-label">Product owner, BU A</strong><small id="persona-sub">BU A · BU C</small></span>
+            <svg class="icon icon-small persona-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <div class="persona-popover" id="persona-popover" role="menu" aria-label="View as" hidden></div>
+        </div>
+      </div>
+    </div>
+  </aside>
+  <div class="app-frame">
+    <header class="topbar">
+      <label class="global-search"><svg class="icon"><use href="#i-search"/></svg><input id="global-search" type="search" placeholder="Search products, ports, terms, owners" aria-label="Search products, ports, terms, owners" autocomplete="off"><kbd aria-hidden="true">/</kbd></label>
+      <button class="ask-button" data-action="ask"><svg class="icon"><use href="#i-ask"/></svg><span>Ask</span></button>
+      <label class="views-select">Views <select id="saved-views" disabled aria-label="Views"><option value="">Choose a view</option></select></label>
+      <div class="scope-picker" id="scope-picker"><button type="button" class="scope-trigger" id="scope-trigger" data-current-scope="Group" aria-haspopup="listbox" aria-expanded="false" aria-controls="scope-popover"><span class="scope-prefix">Marketplace</span><strong class="scope-current" id="scope-current">Group</strong><svg class="icon icon-small" aria-hidden="true"><use href="#i-chevron"/></svg></button><div class="scope-popover" id="scope-popover" hidden></div></div>
+      <div class="region"><span>Region: EU West</span><small id="registry-refresh">Registry refreshed 10:42</small></div>
+    </header>
+    <main id="main" tabindex="-1"></main>
+    <footer class="sample-footer">Prototype with invented sample data. No real products, figures or people.</footer>
+  </div>
+  <aside id="side-panel" class="side-panel" aria-labelledby="panel-title" hidden></aside>
+  <aside id="tour-card" class="tour-card" role="region" aria-label="Guided tour" hidden></aside>
+  <div id="stand-tooltip" class="stand-tooltip" role="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div class="sr-only" id="live-status" role="status" aria-live="polite"></div>
+  <noscript><p>This prototype needs JavaScript. Enable it and reopen this file.</p></noscript>
+</body>
+</html>

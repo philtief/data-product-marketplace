@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1600, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Find it, check it, request it, change it</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="art.css">
+  <script src="../data.js"></script>
+</head>
+<body>
+  <main class="art-canvas" aria-labelledby="art-title">
+    <header class="art-header">
+      <div class="art-title-row">
+        <h1 class="art-title" id="art-title">Find it, check it, request it, change it</h1>
+        <div class="art-stamp" aria-label="Marketplace title">
+          <svg viewBox="0 0 28 28" aria-hidden="true">
+            <path d="M2 2h9v9H2zM17 2h9v9h-9zM2 17h9v9H2zM17 17h9v9h-9z" stroke-width="1.6"/>
+            <path d="M6.5 11v6M21.5 11v6M11 6.5h6M11 21.5h6" stroke-width="1.6"/>
+          </svg>
+          <span id="meta-title"></span>
+        </div>
+      </div>
+      <p class="art-lede balanced">Each step ends in a system the group already runs. The app itself keeps only watches, drafts, saved views and a list of your requests.</p>
+    </header>
+
+    <section class="journey-screens" id="journey-screens" aria-label="Screen miniatures for the four steps"></section>
+
+    <svg class="art-svg" id="journey-svg" viewBox="0 0 1600 900" aria-hidden="true">
+      <defs>
+        <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l5 5"/></symbol>
+        <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2l7 3v5c0 4-4 7-7 8-3-1-7-4-7-8V5zM6 10l3 3 5-6"/></symbol>
+        <symbol id="i-table" viewBox="0 0 20 20"><path d="M2 3h16v14H2zM2 8h16M7 8v9M12 8v9M2 12h16"/></symbol>
+        <symbol id="i-kpi" viewBox="0 0 20 20"><path d="M3 17V9h3v8M9 17V3h3v14M15 17v-6h3v6M1 17h18"/></symbol>
+        <symbol id="i-file" viewBox="0 0 20 20"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 11h6M7 14h6"/></symbol>
+        <symbol id="i-function" viewBox="0 0 20 20"><path d="M14 3h-3c-2 0-3 2-3 4l-1 6c0 3-1 4-4 4M4 8h9M13 11l5 6M18 11l-5 6"/></symbol>
+        <symbol id="i-model" viewBox="0 0 20 20"><path d="M5 5h10v10H5zM8 1v4M12 1v4M8 15v4M12 15v4M1 8h4M1 12h4M15 8h4M15 12h4M8 8h4v4H8z"/></symbol>
+        <symbol id="i-retrieval" viewBox="0 0 20 20"><circle cx="8" cy="8" r="5"/><path d="M12 12l6 6M5 8h6M8 5v6"/></symbol>
+        <symbol id="i-mcp" viewBox="0 0 20 20"><path d="M5 2v5M15 2v5M3 7h14v3a7 7 0 01-7 7v2M7 3h6M7 10h6"/></symbol>
+        <symbol id="i-share" viewBox="0 0 20 20"><circle cx="4" cy="10" r="2.5"/><circle cx="15" cy="4" r="2.5"/><circle cx="15" cy="16" r="2.5"/><path d="M6 9l7-4M6 11l7 4"/></symbol>
+        <symbol id="i-check" viewBox="0 0 20 20"><path d="M3 10l5 5L17 5"/></symbol>
+        <symbol id="i-branch" viewBox="0 0 20 20"><circle cx="5" cy="4" r="2"/><circle cx="5" cy="16" r="2"/><circle cx="15" cy="4" r="2"/><path d="M5 6v8M15 6v2c0 4-10 0-10 6"/></symbol>
+      </defs>
+      <g id="journey-route"></g>
+    </svg>
+
+    <section class="journey-cards" id="journey-cards" aria-label="Four steps">
+      <article class="journey-card" data-station="1">
+        <div class="journey-card-head">
+          <span class="journey-step-num" aria-hidden="true">1</span>
+          <h2>Find</h2>
+        </div>
+        <p>Search the hall plan for &#x201c;claims notification&#x201d;. Matching stands light up on the plan.</p>
+        <div class="journey-ends">
+          <span class="journey-ends-label">Ends in</span>
+          <span class="journey-sys-tag">Unity Catalog</span>
+        </div>
+      </article>
+      <article class="journey-card" data-station="2">
+        <div class="journey-card-head">
+          <span class="journey-step-num" aria-hidden="true">2</span>
+          <h2>Check</h2>
+        </div>
+        <p>The product page shows the owner, certification, contracts, quality, KPIs and the graph.</p>
+        <div class="journey-ends">
+          <span class="journey-ends-label">Ends in</span>
+          <span class="journey-sys-tag">Unity Catalog</span>
+          <span class="journey-sys-tag">Git</span>
+        </div>
+      </article>
+      <article class="journey-card" data-station="3">
+        <div class="journey-card-head">
+          <span class="journey-step-num" aria-hidden="true">3</span>
+          <h2>Request</h2>
+        </div>
+        <p>Pick the ports and state the purpose. The request goes to the access management system, and on approval Unity Catalog grants the reader group.</p>
+        <div class="journey-ends">
+          <span class="journey-ends-label">Ends in</span>
+          <span class="journey-sys-tag">Access management</span>
+          <span class="journey-sys-tag">Unity Catalog</span>
+        </div>
+      </article>
+      <article class="journey-card" data-station="4">
+        <div class="journey-card-head">
+          <span class="journey-step-num" aria-hidden="true">4</span>
+          <h2>Change</h2>
+        </div>
+        <p>Propose a change as a draft. CI tests the contract, the owner reviews the pull request, and the release job applies it to Unity Catalog.</p>
+        <div class="journey-ends">
+          <span class="journey-ends-label">Ends in</span>
+          <span class="journey-sys-tag">Git</span>
+          <span class="journey-sys-tag">Unity Catalog</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="journey-band" aria-labelledby="records-band-title">
+      <h2 class="journey-band-title" id="records-band-title">Where each record lives</h2>
+      <div class="journey-slots">
+        <div class="journey-slot">
+          <h3>Unity Catalog</h3>
+          <p>Data, tags, certification, grants</p>
+        </div>
+        <div class="journey-slot">
+          <h3>Git</h3>
+          <p>ODPS specs, ODCS contracts</p>
+        </div>
+        <div class="journey-slot">
+          <h3>Access management</h3>
+          <p>Access decisions</p>
+        </div>
+        <div class="journey-slot">
+          <h3>Lakebase</h3>
+          <p>The app's own state</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      const data = window.MKT_DATA;
+      document.getElementById("meta-title").textContent = data.meta.title;
+
+      const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+      const ext = doc => Object.fromEntries(
+        (doc.customProperties || [])
+          .filter(item => item.vendor === "data-marketplace")
+          .map(item => [item.property, item.value])
+      );
+      const pad2 = n => String(n).padStart(2, "0");
+      const codeRest = (p, suffix = "") => `${pad2(p.registry.aisle)}·${pad2(p.registry.stand)}${suffix ? "/" + suffix : ""}`;
+      const fullCode = (p, suffix = "") => `${p.spec.domain}·${codeRest(p, suffix)}`;
+      const chipHtml = (p, cls = "mini", suffix = "") => {
+        const fam = p.spec.domain[0];
+        const label = fullCode(p, suffix);
+        return `<span class="stand-chip family-${esc(fam)} ${cls}" role="img" aria-label="${esc(label)}"><span class="hall-code">${esc(p.spec.domain)}</span><span class="code-rest">${esc(codeRest(p, suffix))}</span></span>`;
+      };
+      const capFirst = s => s ? s[0].toUpperCase() + s.slice(1) : "";
+
+      const kindIcon = {
+        table: "table",
+        view: "table",
+        metric_view: "kpi",
+        volume: "file",
+        vector_index: "retrieval",
+        function: "function",
+        model: "model",
+        mcp_service: "mcp",
+        share: "share"
+      };
+
+      const domainsByHall = Object.fromEntries(data.domains.map(d => [d.hall, d]));
+      const buById = Object.fromEntries(data.bus.map(o => [o.id, o]));
+      const flagship = data.products.find(p => p.spec.id === "motor_claims_notification") || data.products[0];
+      const spec = flagship.spec;
+      const reg = flagship.registry;
+      const ownerBuName = buById[spec.tenant]?.name || spec.tenant;
+      const flagshipHall = domainsByHall[spec.domain] || data.domains[0];
+
+      // Match global products against "claims notification" using the same fields as the app
+      const globalProducts = data.products.filter(p => p.registry.publication === "global");
+      const query = "claims notification";
+      const matchesQuery = p => {
+        const s = p.spec;
+        const dom = domainsByHall[s.domain];
+        const terms = s.outputPorts.flatMap(port => {
+          const doc = data.contracts[port.contractId]?.doc;
+          return (doc?.schema || []).flatMap(sc =>
+            (sc.properties || []).flatMap(prop => [prop.name, prop.description || ""])
+          );
+        });
+        const haystack = [
+          s.name, s.id, dom ? dom.name : "", s.team?.name || "",
+          ...s.outputPorts.map(port => port.name),
+          ...terms
+        ].join(" ").toLowerCase();
+        return haystack.includes(query);
+      };
+
+      // Station 1 miniature: Hall plan fragment (flagship hall only, with search bar)
+      const hallProds = globalProducts.filter(p => p.spec.domain === flagshipHall.hall);
+      const matchCount = hallProds.filter(matchesQuery).length;
+      const aisles = [{ aisle: 0, name: "Domain products" }, ...(flagshipHall.capabilities || [])];
+      const shortHallName = flagshipHall.name.replace(/ Management$/, "");
+      const screen1Html = `
+        <div class="journey-screen-find" data-screen="1">
+          <div class="mini-search">
+            <svg class="mini-search-icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <span>${esc(query)}</span>
+            <span class="mini-search-count">${esc(matchCount)} found</span>
+          </div>
+          <article class="journey-hall family-${esc(flagshipHall.family)}" data-hall="${esc(flagshipHall.hall)}">
+            <div class="journey-hall-head">
+              <span class="journey-hall-badge">${esc(flagshipHall.hall)}</span>
+              <h2 class="journey-hall-name">${esc(shortHallName)}</h2>
+              <span class="journey-hall-total">${esc(hallProds.length)}</span>
+            </div>
+            ${aisles.map(aisle => {
+              const items = hallProds.filter(p => p.registry.aisle === aisle.aisle);
+              const num = String(aisle.aisle).padStart(2, "0");
+              if (!items.length) {
+                return `
+                  <div class="journey-aisle" data-hall-aisle="${esc(flagshipHall.hall)}-${num}">
+                    <div class="journey-aisle-label">
+                      <span class="journey-aisle-num">${num}</span>
+                      <span class="journey-aisle-name">${esc(aisle.name)}</span>
+                    </div>
+                    <div class="journey-aisle-strip is-empty">
+                      <span class="journey-aisle-empty-line"></span>
+                    </div>
+                  </div>
+                `;
+              }
+              const cellW = Math.max(16, Math.min(54, Math.floor((318 - (items.length - 1) * 4) / Math.max(items.length, 4))));
+              return `
+                <div class="journey-aisle" data-hall-aisle="${esc(flagshipHall.hall)}-${num}">
+                  <div class="journey-aisle-label">
+                    <span class="journey-aisle-num">${num}</span>
+                    <span class="journey-aisle-name">${esc(aisle.name)}</span>
+                  </div>
+                  <div class="journey-aisle-strip">
+                    ${items.map(p => {
+                      const lit = matchesQuery(p);
+                      const isDom = aisle.aisle === 0;
+                      return `<span class="journey-stand-cell${isDom ? " is-domain" : ""}${lit ? " is-lit" : ""}" style="width:${cellW}px" data-stand-id="${esc(p.spec.id)}"${lit ? ' data-lit="true"' : ""}></span>`;
+                    }).join("")}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </article>
+        </div>
+      `;
+
+      // Station 2 miniature: Product header (stand code, name, owner, certification) + port list
+      const screen2Html = `
+        <article class="journey-screen-panel" data-screen="2" aria-label="Product page miniature">
+          <div class="mini-prod-top">
+            ${chipHtml(flagship, "mini")}
+            <div class="mini-prod-meta">
+              <span class="mini-prod-owner">${esc(ownerBuName)}</span>
+              <span aria-hidden="true">·</span>
+              <span class="mini-cert">
+                <svg class="mini-cert-icon" aria-hidden="true"><use href="#i-shield"/></svg>
+                <span>${esc(capFirst(reg.certification))}</span>
+              </span>
+            </div>
+          </div>
+          <h3 class="mini-prod-name">${esc(spec.name)}</h3>
+          <ul class="mini-port-list">
+            ${spec.outputPorts.map(port => {
+              const props = ext(port);
+              const iconName = kindIcon[props.portKind] || "table";
+              return `
+                <li class="mini-port-row">
+                  <svg class="mini-icon" aria-hidden="true"><use href="#i-${esc(iconName)}"/></svg>
+                  <span class="mini-port-name">${esc(port.name)}</span>
+                  ${chipHtml(flagship, "mini", props.suffix || "")}
+                </li>
+              `;
+            }).join("")}
+          </ul>
+        </article>
+      `;
+
+      // Station 3 miniature: Request panel (chosen port ticked, purpose line, "Send request" button)
+      const requestablePorts = spec.outputPorts.filter(port => (ext(port).requestMode || "request") === "request");
+      const reqPortsShown = (requestablePorts.length ? requestablePorts : spec.outputPorts).slice(0, 2);
+      const rawUsage = (spec.description && spec.description.usage) || "";
+      const purposeLine = (rawUsage.split(/[.,]/)[0] || "Approved analytical use").trim();
+      const screen3Html = `
+        <article class="journey-screen-panel" data-screen="3" aria-label="Request panel miniature">
+          <div class="mini-panel-head">
+            <h3 class="mini-panel-title">Request access</h3>
+            ${chipHtml(flagship, "mini")}
+          </div>
+          <div class="mini-req-ports">
+            ${reqPortsShown.map((port, idx) => {
+              const props = ext(port);
+              const checked = idx === 0;
+              return `
+                <div class="mini-req-port"${checked ? ' data-ticked-port="true"' : ""}>
+                  <span class="mini-checkbox${checked ? " is-checked" : ""}" aria-hidden="true">
+                    ${checked ? '<svg viewBox="0 0 20 20"><use href="#i-check"/></svg>' : ""}
+                  </span>
+                  <span class="mini-port-name">${esc(port.name)}</span>
+                  ${chipHtml(flagship, "mini", props.suffix || "")}
+                </div>
+              `;
+            }).join("")}
+          </div>
+          <div class="mini-field-label">Purpose</div>
+          <div class="mini-field-box">${esc(purposeLine)}</div>
+          <div class="mini-btn-row">
+            <span class="mini-btn-primary">Send request</span>
+          </div>
+        </article>
+      `;
+
+      // Station 4 miniature: Pull request card (branch name, contract file, lint/test/breaking checks passed)
+      const openPr = (reg.open_prs && reg.open_prs[0]) || {
+        number: 482,
+        branch: `change/${spec.id.replace(/_/g, "-")}-1`,
+        ci: "passed"
+      };
+      const firstPort = spec.outputPorts[0];
+      const contractFile = `${firstPort.id}.odcs.yaml`;
+      const wrappableBranch = esc(openPr.branch).split("/").join("/<wbr>").split("-").join("-<wbr>");
+      const checks = ["lint", "test", "breaking"];
+      const screen4Html = `
+        <article class="journey-screen-panel" data-screen="4" aria-label="Pull request card miniature">
+          <div class="mini-panel-head">
+            <svg class="mini-icon" aria-hidden="true"><use href="#i-branch"/></svg>
+            <h3 class="mini-panel-title">Pull request #${esc(openPr.number)}</h3>
+            ${chipHtml(flagship, "mini")}
+          </div>
+          <div class="mini-pr-branch">${wrappableBranch}</div>
+          <div class="mini-pr-file">
+            <svg class="mini-icon" aria-hidden="true"><use href="#i-file"/></svg>
+            <span>${esc(contractFile)}</span>
+          </div>
+          <div class="mini-pr-checks-wrap">
+            <div class="mini-pr-checks-head">Checks passed</div>
+            <div class="mini-pr-checks">
+              ${checks.map(name => `
+                <span class="mini-check-pill">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>${esc(name)}</span>
+                </span>
+              `).join("")}
+            </div>
+          </div>
+        </article>
+      `;
+
+      const screensEl = document.getElementById("journey-screens");
+      screensEl.innerHTML = screen1Html + screen2Html + screen3Html + screen4Html;
+
+      // Draw dashed petrol visitor route with four numbered station markers
+      const routeGroup = document.getElementById("journey-route");
+      const NS = "http://www.w3.org/2000/svg";
+      const el = (tag, attrs) => {
+        const node = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+        routeGroup.appendChild(node);
+        return node;
+      };
+
+      const canvasRect = document.querySelector(".art-canvas").getBoundingClientRect();
+      const rel = node => {
+        const r = node.getBoundingClientRect();
+        return {
+          left: r.left - canvasRect.left,
+          right: r.right - canvasRect.left,
+          top: r.top - canvasRect.top,
+          bottom: r.bottom - canvasRect.top,
+          midX: (r.left + r.right) / 2 - canvasRect.left,
+          midY: (r.top + r.bottom) / 2 - canvasRect.top
+        };
+      };
+
+      const screens = [...screensEl.children].map(rel);
+      const cards = [...document.querySelectorAll(".journey-card")].map(rel);
+      const litStand = screensEl.querySelector('[data-stand-id="motor_claims_notification"]') || screensEl.querySelector('[data-lit="true"]');
+      const routeY = Math.round((screens[0].bottom + cards[0].top) / 2);
+
+      // Dashed spur from the lit flagship stand in station 1 down to station 1 marker
+      if (litStand) {
+        const ls = rel(litStand);
+        el("path", {
+          d: `M ${ls.midX.toFixed(1)} ${(ls.bottom + 2).toFixed(1)} V ${routeY} H ${cards[0].midX.toFixed(1)}`,
+          fill: "none",
+          stroke: "var(--petrol)",
+          "stroke-width": 2.2,
+          "stroke-dasharray": "6 4"
+        });
+        el("circle", { cx: ls.midX.toFixed(1), cy: (ls.bottom + 2).toFixed(1), r: 3.5, fill: "var(--petrol)" });
+      }
+
+      // Main dashed petrol visitor route across all four station markers
+      el("path", {
+        d: `M ${cards[0].midX.toFixed(1)} ${routeY} H ${cards[3].midX.toFixed(1)}`,
+        fill: "none",
+        stroke: "var(--petrol)",
+        "stroke-width": 2.6,
+        "stroke-dasharray": "9 6"
+      });
+
+      // Directional triangles between stations
+      for (let i = 0; i < 3; i++) {
+        const cx = (cards[i].midX + cards[i + 1].midX) / 2;
+        el("polygon", {
+          points: `${(cx - 5).toFixed(1)},${(routeY - 5).toFixed(1)} ${(cx + 6).toFixed(1)},${routeY} ${(cx - 5).toFixed(1)},${(routeY + 5).toFixed(1)}`,
+          fill: "var(--petrol)"
+        });
+      }
+
+      // Station markers (1..4) and short straight stems joining each miniature and callout card
+      cards.forEach((card, idx) => {
+        const sx = card.midX;
+        if (idx > 0) {
+          el("line", {
+            x1: sx.toFixed(1), y1: screens[idx].bottom.toFixed(1),
+            x2: sx.toFixed(1), y2: (routeY - 16).toFixed(1),
+            stroke: "var(--petrol)", "stroke-width": 1.8
+          });
+        }
+        el("line", {
+          x1: sx.toFixed(1), y1: (routeY + 16).toFixed(1),
+          x2: sx.toFixed(1), y2: card.top.toFixed(1),
+          stroke: "var(--petrol)", "stroke-width": 1.8
+        });
+        el("circle", {
+          cx: sx.toFixed(1),
+          cy: routeY,
+          r: 16,
+          fill: "var(--petrol)",
+          stroke: "var(--paper)",
+          "stroke-width": 2.5
+        });
+        const label = el("text", {
+          x: sx.toFixed(1),
+          y: (routeY + 6).toFixed(1),
+          fill: "#ffffff",
+          "font-family": '"Fira Sans Condensed", sans-serif',
+          "font-size": 19,
+          "font-weight": 700,
+          "text-anchor": "middle"
+        });
+        label.textContent = String(idx + 1);
+      });
+    })();
+  </script>
+</body>
+</html>

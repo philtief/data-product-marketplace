@@ -1,0 +1,22 @@
+bundle:
+  name: data-product-marketplace
+
+sync:
+  include:
+    - .build
+
+resources:
+  postgres_projects:
+    marketplace-state:
+      project_id: data-product-marketplace
+      display_name: Data Product Marketplace state
+      pg_version: 17
+      purge_on_delete: false
+      default_endpoint_settings:
+        autoscaling_limit_min_cu: 0.5
+        autoscaling_limit_max_cu: 1
+        suspend_timeout_duration: 300s
+
+targets:
+  dev:
+    default: true

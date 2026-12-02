@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>Data Marketplace</title>
+  <rect width="32" height="32" rx="7" fill="#1B3139"/>
+  <path d="M6.5 5H18l5.5 5.5V26.5h-17z" fill="#F9F7F4"/>
+  <path d="M18 5v5.5h5.5z" fill="#E4DED3"/>
+  <path d="M9.5 10.5h2M9.5 14h2M9.5 17.5h2" stroke="#FF3621" stroke-width="1.7" stroke-linecap="round"/>
+  <path d="M13.6 10.5h4.4M13.6 14h6.6M13.6 17.5h1.9" stroke="#1B3139" stroke-width="1.7" stroke-linecap="round"/>
+  <circle cx="22.5" cy="22.5" r="6.6" fill="#FF3621" stroke="#1B3139" stroke-width="1.8"/>
+  <path d="M19.6 22.6l2 2 3.6-3.9" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

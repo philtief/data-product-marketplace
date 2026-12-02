@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1600, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>A data product is more than a table</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="art.css">
+  <script src="../data.js"></script>
+</head>
+<body>
+  <main class="art-canvas" aria-labelledby="art-title">
+    <header class="art-header">
+      <div class="art-title-row">
+        <h1 class="art-title" id="art-title">A data product is more than a table</h1>
+        <div class="art-stamp" aria-label="Marketplace title">
+          <svg viewBox="0 0 28 28" aria-hidden="true">
+            <path d="M2 2h9v9H2zM17 2h9v9h-9zM2 17h9v9H2zM17 17h9v9h-9z" stroke-width="1.6"/>
+            <path d="M6.5 11v6M21.5 11v6M11 6.5h6M11 21.5h6" stroke-width="1.6"/>
+          </svg>
+          <span id="meta-title"></span>
+        </div>
+      </div>
+      <p class="art-lede">One ODPS product, several output ports, a contract on each. The graph shows what the product is built from and who reads it.</p>
+    </header>
+
+    <svg class="art-svg" id="anatomy-svg" viewBox="0 0 1600 900" aria-hidden="true">
+      <defs>
+        <symbol id="i-table" viewBox="0 0 20 20"><path d="M2 3h16v14H2zM2 8h16M7 8v9M12 8v9M2 12h16"/></symbol>
+        <symbol id="i-kpi" viewBox="0 0 20 20"><path d="M3 17V9h3v8M9 17V3h3v14M15 17v-6h3v6M1 17h18"/></symbol>
+        <symbol id="i-file" viewBox="0 0 20 20"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 11h6M7 14h6"/></symbol>
+        <symbol id="i-function" viewBox="0 0 20 20"><path d="M14 3h-3c-2 0-3 2-3 4l-1 6c0 3-1 4-4 4M4 8h9M13 11l5 6M18 11l-5 6"/></symbol>
+        <symbol id="i-model" viewBox="0 0 20 20"><path d="M5 5h10v10H5zM8 1v4M12 1v4M8 15v4M12 15v4M1 8h4M1 12h4M15 8h4M15 12h4M8 8h4v4H8z"/></symbol>
+        <symbol id="i-retrieval" viewBox="0 0 20 20"><circle cx="8" cy="8" r="5"/><path d="M12 12l6 6M5 8h6M8 5v6"/></symbol>
+        <symbol id="i-mcp" viewBox="0 0 20 20"><path d="M5 2v5M15 2v5M3 7h14v3a7 7 0 01-7 7v2M7 3h6M7 10h6"/></symbol>
+        <symbol id="i-share" viewBox="0 0 20 20"><circle cx="4" cy="10" r="2.5"/><circle cx="15" cy="4" r="2.5"/><circle cx="15" cy="16" r="2.5"/><path d="M6 9l7-4M6 11l7 4"/></symbol>
+      </defs>
+      <g id="anatomy-edges"></g>
+    </svg>
+
+    <h2 class="anatomy-col-head" style="left: 48px; top: 214px;">Built from</h2>
+    <section class="anatomy-inputs" id="anatomy-inputs" aria-label="Built from"></section>
+
+    <section class="anatomy-stand-plate" id="anatomy-stand" aria-label="Flagship data product"></section>
+
+    <section class="anatomy-ports" id="anatomy-ports" aria-label="Output ports"></section>
+
+    <h2 class="anatomy-col-head" style="left: 1288px; top: 214px;">Read by</h2>
+    <section class="anatomy-read-by" id="anatomy-read-by" aria-label="Read by"></section>
+
+    <footer class="art-footer">Each port has its own contract, its own quality results and its own access request.</footer>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      const data = window.MKT_DATA;
+      document.getElementById("meta-title").textContent = data.meta.title;
+
+      const ext = doc => Object.fromEntries(
+        (doc.customProperties || [])
+          .filter(item => item.vendor === "data-marketplace")
+          .map(item => [item.property, item.value])
+      );
+      const buById = Object.fromEntries(data.bus.map(o => [o.id, o]));
+      const flagship = data.products.find(p => p.spec.id === "motor_claims_notification") || data.products[0];
+      const spec = flagship.spec;
+      const reg = flagship.registry;
+
+      const pad2 = n => String(n).padStart(2, "0");
+      const codeRest = (p, suffix = "") => `${pad2(p.registry.aisle)}·${pad2(p.registry.stand)}${suffix ? "/" + suffix : ""}`;
+      const fullCode = (p, suffix = "") => `${p.spec.domain}·${codeRest(p, suffix)}`;
+      const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+      const chipHtml = (p, cls = "", suffix = "") => {
+        const fam = p.spec.domain[0];
+        const label = fullCode(p, suffix);
+        return `<span class="stand-chip family-${fam} ${cls}" role="img" aria-label="${esc(label)}"><span class="hall-code">${esc(p.spec.domain)}</span><span class="code-rest">${esc(codeRest(p, suffix))}</span></span>`;
+      };
+      const visibilityLabel = p => {
+        if (p.registry.visibility === "group") return "Everyone in the group";
+        if (p.registry.visibility === "restricted") return "Restricted";
+        const buName = buById[p.spec.tenant]?.name || p.spec.tenant;
+        return `${buName} users`;
+      };
+      const capFirst = s => s ? s[0].toUpperCase() + s.slice(1) : "";
+
+      const kindIcon = {
+        table: "table",
+        view: "table",
+        metric_view: "kpi",
+        volume: "file",
+        vector_index: "retrieval",
+        function: "function",
+        model: "model",
+        mcp_service: "mcp",
+        share: "share"
+      };
+      const portCopyByType = (port, portKind) => {
+        if (port.type === "tables" || portKind === "table" || portKind === "view") {
+          return "Columns with a quality result each";
+        }
+        if (port.type === "metricViews" || portKind === "metric_view") {
+          return "Measures and dimensions, with the SQL behind them";
+        }
+        if (port.type === "models" || portKind === "model") {
+          return "An agent or model, governed like the data";
+        }
+        if (port.type === "files" || portKind === "volume") {
+          return "Files under the same contract rules";
+        }
+        return "";
+      };
+
+      // 1. Centre stand plate
+      const standEl = document.getElementById("anatomy-stand");
+      standEl.className = `anatomy-stand-plate family-${spec.domain[0]}`;
+      const ownerBuName = buById[spec.tenant]?.name || spec.tenant;
+      standEl.innerHTML = `
+        <div>${chipHtml(flagship, "large")}</div>
+        <h2 class="anatomy-product-name">${esc(spec.name)}</h2>
+        <div class="anatomy-stand-inner">
+          <dl class="anatomy-spec-list">
+            <dt>Version</dt><dd class="mono">v${esc(spec.version)}</dd>
+            <dt>Status</dt><dd><span class="anatomy-status"><span class="anatomy-status-dot" aria-hidden="true"></span>${esc(spec.status)}</span></dd>
+            <dt>Certification</dt><dd>${esc(capFirst(reg.certification))}</dd>
+            <dt>Owner</dt><dd>${esc(ownerBuName)}</dd>
+            <dt>Visibility</dt><dd>${esc(visibilityLabel(flagship))}</dd>
+          </dl>
+        </div>
+      `;
+
+      // 2. Left: Built from (inputPorts resolved from MKT_DATA)
+      const byContract = {};
+      const byId = {};
+      for (const p of data.products) {
+        byId[p.spec.id] = p;
+        for (const op of p.spec.outputPorts) {
+          byContract[op.contractId] = p;
+        }
+      }
+      const inputProducts = (spec.inputPorts || [])
+        .map(ip => byContract[ip.contractId] || byId[ip.name])
+        .filter(Boolean);
+
+      const inputsEl = document.getElementById("anatomy-inputs");
+      inputsEl.innerHTML = inputProducts.map(p => {
+        const buName = buById[p.spec.tenant]?.name || p.spec.tenant;
+        return `
+          <article class="anatomy-input-stand family-${p.spec.domain[0]}" data-input-id="${esc(p.spec.id)}">
+            ${chipHtml(p)}
+            <h3 class="anatomy-input-name">${esc(p.spec.name)}</h3>
+            <p class="anatomy-input-owner">${esc(buName)}</p>
+          </article>
+        `;
+      }).join("");
+
+      // 3. Right: Output ports fanned out in data order
+      const portsEl = document.getElementById("anatomy-ports");
+      portsEl.innerHTML = spec.outputPorts.map(port => {
+        const props = ext(port);
+        const iconName = kindIcon[props.portKind] || "table";
+        const copy = portCopyByType(port, props.portKind);
+        return `
+          <article class="anatomy-port-drawer" data-port-id="${esc(port.id)}">
+            <div class="anatomy-port-head">
+              <svg class="anatomy-port-icon" aria-hidden="true"><use href="#i-${esc(iconName)}"/></svg>
+              <h3 class="anatomy-port-name">${esc(port.name)}</h3>
+              ${chipHtml(flagship, "", props.suffix || "")}
+            </div>
+            <div class="anatomy-port-contract">
+              <span class="odcs-tag">ODCS</span>
+              <span class="contract-id-text">${esc(port.contractId)}</span>
+            </div>
+            ${copy ? `<p class="anatomy-port-copy">${esc(copy)}</p>` : ""}
+          </article>
+        `;
+      }).join("");
+
+      // 4. Far right: Read by (reader_groups_by_bu bar strip + queries_30d)
+      const readerEntries = Object.entries(reg.use.reader_groups_by_bu || {});
+      const maxReaders = Math.max(1, ...readerEntries.map(([, n]) => n));
+      const totalGroups = readerEntries.reduce((sum, [, n]) => sum + n, 0);
+      const formattedQueries = new Intl.NumberFormat("en-US").format(reg.use.queries_30d || 0);
+      const readByEl = document.getElementById("anatomy-read-by");
+      readByEl.innerHTML = `
+        <div>
+          <div class="reader-bars">
+            ${readerEntries.map(([buId, count]) => {
+              const buName = buById[buId]?.name || buId;
+              return `
+                <div class="reader-row" data-reader-bu="${esc(buId)}">
+                  <span class="reader-bu">${esc(buName)}</span>
+                  <span class="reader-track"><span class="reader-fill" style="width:${(count / maxReaders * 100).toFixed(1)}%"></span></span>
+                  <span class="reader-count">${esc(count)}</span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+          <p class="reader-sub">${esc(totalGroups)} reader groups</p>
+        </div>
+        <div class="reader-queries">
+          <p class="reader-queries-num">${esc(formattedQueries)}</p>
+          <p class="reader-queries-label">queries in 30 days</p>
+        </div>
+      `;
+
+      // 5. Draw precision architectural connectors after DOM layout
+      const edgesGroup = document.getElementById("anatomy-edges");
+      const NS = "http://www.w3.org/2000/svg";
+      const svgEl = (tag, attrs) => {
+        const node = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+        edgesGroup.appendChild(node);
+        return node;
+      };
+
+      const canvasRect = document.querySelector(".art-canvas").getBoundingClientRect();
+      const box = node => {
+        const r = node.getBoundingClientRect();
+        return {
+          left: r.left - canvasRect.left,
+          right: r.right - canvasRect.left,
+          top: r.top - canvasRect.top,
+          bottom: r.bottom - canvasRect.top,
+          midY: (r.top + r.bottom) / 2 - canvasRect.top
+        };
+      };
+
+      const standBox = box(standEl);
+      const readBox = box(readByEl);
+
+      // Left lineage edges: input stands -> flagship stand plate (consistent solid edges)
+      const inputNodes = [...inputsEl.querySelectorAll(".anatomy-input-stand")];
+      inputNodes.forEach(node => {
+        const b = box(node);
+        const targetY = b.midY;
+        svgEl("line", {
+          x1: b.right.toFixed(1), y1: targetY.toFixed(1),
+          x2: standBox.left.toFixed(1), y2: targetY.toFixed(1),
+          stroke: "var(--secondary)",
+          "stroke-width": 1.6,
+          "data-input-edge": node.dataset.inputId
+        });
+        svgEl("circle", { cx: b.right.toFixed(1), cy: targetY.toFixed(1), r: 3.5, fill: "var(--secondary)" });
+        svgEl("circle", { cx: standBox.left.toFixed(1), cy: targetY.toFixed(1), r: 3.5, fill: "var(--secondary)" });
+      });
+
+      // Right fan-out drawer runners: stand plate -> each output port drawer
+      const portNodes = [...portsEl.querySelectorAll(".anatomy-port-drawer")];
+      const portCount = portNodes.length;
+      portNodes.forEach((node, idx) => {
+        const b = box(node);
+        const anchorY = standBox.top + 78 + (portCount > 1 ? idx * ((standBox.bottom - standBox.top - 156) / (portCount - 1)) : 0);
+        const midX = standBox.right + (b.left - standBox.right) * 0.45;
+        svgEl("path", {
+          d: `M ${standBox.right.toFixed(1)} ${anchorY.toFixed(1)} H ${midX.toFixed(1)} L ${(b.left - 12).toFixed(1)} ${b.midY.toFixed(1)} H ${b.left.toFixed(1)}`,
+          fill: "none",
+          stroke: "var(--petrol)",
+          "stroke-width": 1.8
+        });
+        svgEl("circle", { cx: standBox.right.toFixed(1), cy: anchorY.toFixed(1), r: 4, fill: "var(--petrol)" });
+        svgEl("circle", { cx: b.left.toFixed(1), cy: b.midY.toFixed(1), r: 3.5, fill: "var(--petrol)" });
+      });
+
+      // Collector bracket from output port drawers -> Read by box
+      if (portNodes.length) {
+        const firstP = box(portNodes[0]);
+        const lastP = box(portNodes[portNodes.length - 1]);
+        const collectX = firstP.right + 22;
+        portNodes.forEach(node => {
+          const b = box(node);
+          svgEl("line", {
+            x1: b.right.toFixed(1), y1: b.midY.toFixed(1),
+            x2: collectX.toFixed(1), y2: b.midY.toFixed(1),
+            stroke: "var(--secondary)", "stroke-width": 1.4
+          });
+        });
+        svgEl("line", {
+          x1: collectX.toFixed(1), y1: firstP.midY.toFixed(1),
+          x2: collectX.toFixed(1), y2: lastP.midY.toFixed(1),
+          stroke: "var(--secondary)", "stroke-width": 1.4
+        });
+        svgEl("line", {
+          x1: collectX.toFixed(1), y1: readBox.midY.toFixed(1),
+          x2: readBox.left.toFixed(1), y2: readBox.midY.toFixed(1),
+          stroke: "var(--petrol)", "stroke-width": 1.8
+        });
+        svgEl("circle", { cx: readBox.left.toFixed(1), cy: readBox.midY.toFixed(1), r: 4, fill: "var(--petrol)" });
+      }
+    })();
+  </script>
+</body>
+</html>
