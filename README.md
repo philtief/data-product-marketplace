@@ -2,15 +2,7 @@
 
 A Databricks-native marketplace for ODPS data products and ODCS contracts, with local and global marketplaces and a registry.
 
-Status: reference implementation with invented data. Products, business units, groups, contracts, usage figures and request outcomes are fictional. The browser demonstrates the workflows; access requests, Git changes, quality results and Genie answers are simulated. The FastAPI server provides identity and per-user state, with an optional Lakebase backend.
-
-Local marketplaces show a business unit's products alongside the global offering. Global domain products combine contributions from several business units or come from a domain team. A registry lists products, their ports and contracts, ownership, quality and lineage. Unity Catalog and Git remain the records for the production design described in [architecture](docs/architecture.md).
-
-Each output port of a product has its own ODCS contract, quality results and access request: a table, a metric view for KPIs, a model or agent, a volume of files. Products built on Snowflake, BigQuery, PostgreSQL, SQL Server or Kafka join with the same ODPS spec and contracts; CI tests each contract against its platform with the open-source [Data Contract CLI](https://github.com/datacontract/datacontract-cli), and requests go to the access management system.
-
-The app has two personas. A product owner starts on My products, with the failed tests, breaches and reviews that need them first, and finds, requests and changes products from there. The group data office starts on Marketplace KPIs and the Group view, which lays out every business unit against every domain hall.
-
-The sample has 10 general domains and 30 capabilities in five families. Domain products occupy aisle 00; the flagship claims product keeps stand `C1·03·01`.
+![How the data product marketplace works: find a product on the hall plan, check its ODPS spec and ODCS contracts, request access, change it by pull request; Unity Catalog, Git and the access management system hold every record](docs/img/readme-journey.png)
 
 ## Screens
 
@@ -39,6 +31,18 @@ All screens show invented sample data: ten general domains, twelve business unit
 
 **Global domain products built from parts.** Each business unit's part is checked against the group's part contract: conforms, due or fails.
 ![Parts and conformance](tests/artifacts/parts-conformance.png)
+
+## What it is
+
+Status: reference implementation with invented data. Products, business units, groups, contracts, usage figures and request outcomes are fictional. The browser demonstrates the workflows; access requests, Git changes, quality results and Genie answers are simulated. The FastAPI server provides identity and per-user state, with an optional Lakebase backend.
+
+Local marketplaces show a business unit's products alongside the global offering. Global domain products combine contributions from several business units or come from a domain team. A registry lists products, their ports and contracts, ownership, quality and lineage. Unity Catalog and Git remain the records for the production design described in [architecture](docs/architecture.md).
+
+Each output port of a product has its own ODCS contract, quality results and access request: a table, a metric view for KPIs, a model or agent, a volume of files. Products built on Snowflake, BigQuery, PostgreSQL, SQL Server or Kafka join with the same ODPS spec and contracts; CI tests each contract against its platform with the open-source [Data Contract CLI](https://github.com/datacontract/datacontract-cli), and requests go to the access management system.
+
+The app has two personas. A product owner starts on My products, with the failed tests, breaches and reviews that need them first, and finds, requests and changes products from there. The group data office starts on Marketplace KPIs and the Group view, which lays out every business unit against every domain hall.
+
+The sample has 10 general domains and 30 capabilities in five families. Domain products occupy aisle 00; the flagship claims product keeps stand `C1·03·01`.
 
 ## Quick start
 
