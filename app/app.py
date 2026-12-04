@@ -24,18 +24,29 @@ The prototype's catalogue data is invented.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import asynccontextmanager, contextmanager
+import hashlib
+import json
 import os
+import re
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
+from contextlib import asynccontextmanager, contextmanager
+from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 STATIC = Path(os.getenv("MKT_STATIC_DIR", Path(__file__).parent / "static"))
 KEY_PREFIX = "mkt."
@@ -43,6 +54,384 @@ MAX_KEY = 200
 MAX_KEYS = 200
 MAX_VALUE = 256 * 1024
 LOCAL_USER = "local.user@example.com"
+REGISTRY_TABLES = (
+    "repositories", "products", "ports", "contracts", "product_parts", "quality_results", "ingest_errors",
+)
+REGISTRY_CACHE_SECONDS = 60
+
+
+def build_context_pack(data: dict, product_id: str, port_id: str) -> dict:
+    """Project MKT_DATA into at most 16 KiB of compact UTF-8 JSON, without I/O.
+
+    Keep this projection in step with buildContextPack in prototype/app.js.
+    Protected metadata that cannot fit is refused instead of silently cut.
+    """
+    product = next((p for p in data["products"] if p["spec"]["id"] == product_id), None)
+    if product is None:
+        raise ValueError("Unknown product")
+    spec, registry = product["spec"], product["registry"]
+    port = next((p for p in spec.get("outputPorts", []) if p["id"] == port_id), None)
+    if port is None:
+        raise ValueError("Unknown output port")
+    contract = data["contracts"].get(port.get("contractId"))
+    if contract is None:
+        raise ValueError("Unknown port contract")
+    doc, results = contract["doc"], contract.get("registry", {})
+
+    def extensions(record):
+        return {p["property"]: p["value"] for p in record.get("customProperties", [])
+                if p.get("vendor") == "data-marketplace"}
+
+    props = extensions(port)
+    server = next(iter(doc.get("servers", [])), {})
+    kind = props.get("portKind") or {
+        "tables": "table", "views": "view", "metricViews": "metric_view", "files": "volume", "models": "model",
+        "functions": "function", "vectorIndexes": "vector_index", "mcpServices": "mcp_service",
+        "shares": "share", "topics": "topic",
+    }.get(port.get("type"), port.get("type"))
+    platform = props.get("platform") or registry.get("platform") or server.get("type", "databricks")
+    first_schema = next(iter(doc.get("schema", [])), {})
+    location = props.get("location") or props.get("securable") or server.get("location") or ".".join(
+        str(value) for value in (server.get("catalog") or server.get("database") or server.get("project"),
+                                server.get("schema") or server.get("dataset"),
+                                first_schema.get("physicalName") or first_schema.get("name")) if value)
+    mode = props.get("requestMode") or results.get("request_mode", "request")
+    replacements = {"catalog.schema.object": location, "location": location, "dataProductId": product_id,
+                    "product": product_id, "outputPortId": port_id, "port": port_id,
+                    "platform": platform, "dataContractId": doc.get("id", port.get("contractId"))}
+    destination = re.sub(r"\{([^{}]+)\}", lambda match: quote(str(replacements[match[1]]), safe="~()*!.'-_")
+                         if match[1] in replacements else match[0], props.get("requestUrl", ""))
+    access = {
+        "request_mode": mode,
+        "destination": None if mode in {"hidden", "disabled"} else destination or (
+            "Access management system" if mode == "request" else None),
+        "ask_for": {"product_id": product_id, "port_id": port_id, "contract_id": doc.get("id"),
+                    "contract_version": doc.get("version"), "location": location,
+                    "provide": ["requesting principal", "intended purpose"]},
+        "note": props.get("requestNote", ""),
+    }
+    fields = ("name", "businessName", "logicalType", "semanticType", "description", "classification", "required",
+              "primaryKey", "synonyms")
+
+    def column(prop):
+        value = {key: deepcopy(prop[key]) for key in fields if key in prop}
+        if "properties" in prop:
+            value["properties"] = [column(child) for child in prop["properties"]]
+        return value
+
+    schema = [{**{key: deepcopy(s[key]) for key in ("name", "businessName", "description") if key in s},
+               "properties": [column(p) for p in s.get("properties", [])]} for s in doc.get("schema", [])]
+    relationships, definitions, rules, entity_context = [], [], [], []
+
+    def collect(record, path, field=None):
+        relationships.extend({"path": path, **deepcopy(r)} for r in record.get("relationships", []))
+        definitions.extend({"path": path, **deepcopy(d)} for d in record.get("authoritativeDefinitions", []))
+        if "context" in record and path not in {"product", "port", "contract"}:
+            entity_context.append({"path": path, "context": deepcopy(record["context"])})
+        for rule in record.get("quality", []):
+            result = results.get("quality_results", {}).get(rule.get("id"),
+                results.get("quality_results", {}).get(rule.get("dimension"), "unknown"))
+            if field:
+                result = {"pass": "passed", "fail": "failed"}.get(results.get("property_results", {}).get(field), "unknown")
+            rules.append({"path": path, "rule": deepcopy(rule), "result": deepcopy(result)})
+        for index, child in enumerate(record.get("properties", [])):
+            collect(child, f"{path}/properties/{index}", child.get("name"))
+
+    collect(spec, "product")
+    collect(port, "port")
+    collect(doc, "contract")
+    for index, item in enumerate(doc.get("schema", [])):
+        collect(item, f"schema/{index}")
+    context = {key: deepcopy(record["context"]) for key, record in (("product", spec), ("port", port), ("contract", doc))
+               if "context" in record}
+    if entity_context:
+        context["entities"] = entity_context
+    description = spec.get("description", {})
+    team = spec.get("team", {})
+    pack = {
+        "product": {"id": product_id, "name": spec.get("name"),
+                    "stand_code": f"{spec.get('domain')}·{registry.get('aisle', 0):02}·{registry.get('stand', 0):02}",
+                    "domain": spec.get("domain"), "business_unit": spec.get("tenant"), "owner": team.get("name"),
+                    "steward": [m.get("username") or m.get("name") for m in team.get("members", [])
+                                if m.get("role") == "steward"],
+                    "certification": registry.get("certification", "none"), "status": spec.get("status")},
+        "port": {"id": port_id, "name": port.get("name"), "kind": kind, "platform": platform, "location": location},
+        "purpose": description.get("purpose", ""), "usage": description.get("usage", ""),
+        "limitations": description.get("limitations", ""), "schema": schema,
+        "relationships": relationships, "authoritativeDefinitions": definitions,
+        "quality": {"rules": rules, "latest": deepcopy(results.get("ci", {})),
+                    "dimensions": deepcopy(results.get("quality_results", {})),
+                    "columns": deepcopy(results.get("property_results", {}))},
+        "sla": {"properties": deepcopy(doc.get("slaProperties", [])), "state": registry.get("health", {}).get("sla", "unknown")},
+        "terms_of_use": deepcopy(doc.get("description", {})),
+        **({"context": context} if context else {}), "access": access, "sample_query": None,
+        "sources": {"spec": _source(registry.get("source", {})), "contract": _source(results.get("source", {}))},
+    }
+    documented_query = doc.get("sampleQuery") or next(
+        (p["value"] for p in doc.get("customProperties", []) if p["property"] == "sampleQuery"), None)
+    if not documented_query and isinstance(doc.get("context"), dict):
+        documented_query = next((p["value"] for statement in doc["context"].get("verifiedStatements", [])
+                                 for p in statement.get("customProperties", []) if p["property"] in {"sql", "sampleQuery"}), None)
+
+    def query():
+        if documented_query:
+            return documented_query
+        if kind not in {"table", "view", "metric_view"} or not location:
+            return None
+        columns = schema[0]["properties"] if schema else []
+        if not columns:
+            return None
+        mark = '"' if platform in {"snowflake", "postgres"} else "`"
+
+        def identifier(value):
+            if platform == "sqlserver":
+                return "[" + value.replace("]", "]]") + "]"
+            return mark + value.replace(mark, mark * 2) + mark
+
+        target = identifier(location) if platform == "bigquery" else ".".join(identifier(p) for p in location.split("."))
+        names = [f"MEASURE({identifier(p['name'])}) AS {identifier(p['name'])}" if
+                 kind == "metric_view" and p.get("semanticType") == "measure" else identifier(p["name"]) for p in columns]
+        prefix = "SELECT TOP 10 " if platform == "sqlserver" else "SELECT "
+        return prefix + ", ".join(names) + " FROM " + target + (" GROUP BY ALL" if kind == "metric_view" and any(
+            p.get("semanticType") == "measure" for p in columns) else "") + ("" if platform == "sqlserver" else " LIMIT 10")
+
+    pack["sample_query"] = query()
+
+    def fits():
+        return len(json.dumps(pack, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 16 * 1024
+
+    if fits():
+        return pack
+    pack["truncated"] = {"column_descriptions": 0, "optional_columns": 0}
+
+    def columns_in(items):
+        for item in items:
+            yield item
+            yield from columns_in(item.get("properties", []))
+
+    columns = [p for s in schema for p in columns_in(s["properties"])]
+    shortened = set()
+    for length in (160, 0):
+        for index, prop in enumerate(columns):
+            text = prop.get("description", "")
+            if len(text) > length:
+                prop["description"] = text[:length] + "…" if length else ""
+                shortened.add(index)
+        pack["truncated"]["column_descriptions"] = len(shortened)
+        if fits():
+            return pack
+
+    def drop_optional(items):
+        for index in range(len(items) - 1, -1, -1):
+            prop = items[index]
+            if not any(p.get("required") or p.get("primaryKey") for p in columns_in([prop])):
+                items.pop(index)
+                pack["truncated"]["optional_columns"] += 1
+                pack["sample_query"] = query()
+                if fits():
+                    return True
+            elif drop_optional(prop.get("properties", [])):
+                return True
+        return False
+
+    for item in reversed(schema):
+        if drop_optional(item["properties"]):
+            return pack
+    raise ValueError("Context pack exceeds 16 KiB; protected metadata cannot be shortened")
+
+
+def _json_value(value: Any, default: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value if value is not None else deepcopy(default)
+
+
+def _registry_query(client: Any, warehouse: str, schema: str, table: str) -> list[dict]:
+    from databricks.sdk.service.sql import (
+        Disposition,
+        ExecuteStatementRequestOnWaitTimeout,
+        Format,
+        StatementState,
+    )
+
+    qualified = ".".join(f"`{part}`" for part in (*schema.split("."), table))
+    response = client.statement_execution.execute_statement(
+        warehouse_id=warehouse, statement=f"SELECT * FROM {qualified}",
+        disposition=Disposition.INLINE, format=Format.JSON_ARRAY, wait_timeout="50s",
+        on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CANCEL,
+    )
+    if not response.status or response.status.state != StatementState.SUCCEEDED:
+        raise RuntimeError("Registry query did not succeed")
+    manifest = response.manifest
+    if not manifest or not manifest.schema or manifest.truncated:
+        raise RuntimeError("Incomplete registry result")
+    columns = [column.name for column in manifest.schema.columns or []]
+    rows = []
+    chunk = response.result
+    while chunk is not None:
+        rows.extend(dict(zip(columns, values, strict=True)) for values in chunk.data_array or [])
+        if chunk.next_chunk_index is None:
+            break
+        chunk = client.statement_execution.get_statement_result_chunk_n(
+            statement_id=response.statement_id, chunk_index=chunk.next_chunk_index,
+        )
+    if manifest.total_row_count is not None and len(rows) != manifest.total_row_count:
+        raise RuntimeError("Incomplete registry rows")
+    return rows
+
+
+def _source(row: dict) -> dict:
+    return {key: row.get(key) for key in ("repository", "path", "commit")}
+
+
+def _ci(row: dict) -> dict:
+    checks = _json_value(row.get("ci_json"), {})
+    if "status" not in checks:
+        results = set(checks.values())
+        if results & {"failed", "failure", "error", "cancelled", "timed_out", "action_required"}:
+            status = "failed"
+        elif results and results <= {"passed", "success", "skipped", "neutral"}:
+            status = "passed"
+        else:
+            status = "running" if results else "unknown"
+        checks["status"] = status
+    checks.setdefault("checked_at", row.get("committed_at") or "")
+    return checks
+
+
+def _registry_ports(spec: dict, rows: list[dict]) -> list[dict]:
+    original = {port["id"]: port for port in spec.get("outputPorts", [])}
+    used = {cp["value"] for port in original.values() for cp in port.get("customProperties", []) if cp["property"] == "suffix"}
+    ports = []
+    for row in sorted(rows, key=lambda row: row["port_id"]):
+        port = deepcopy(original.get(row["port_id"], {}))
+        port.update(id=row["port_id"], version=row["version"], contractId=row["contract_id"])
+        port.setdefault("name", row["port_id"].replace("_", " ").title())
+        port.setdefault("type", {
+            "table": "tables", "view": "views", "metric_view": "metricViews", "volume": "files", "function": "functions",
+            "model": "models", "vector_index": "vectorIndexes", "mcp_service": "mcpServices", "share": "shares", "topic": "topics",
+        }[row["kind"]])
+        properties = port.setdefault("customProperties", [])
+        app_properties = {cp["property"]: cp for cp in properties if cp.get("vendor") == "data-marketplace"}
+        suffix = app_properties.get("suffix", {}).get("value")
+        if not suffix:
+            number = 1
+            while f"p{number}" in used:
+                number += 1
+            suffix = f"p{number}"
+            used.add(suffix)
+        values = {"portKind": row["kind"], "platform": row["platform"], "location": row["location"],
+                  "securable": row["location"], "suffix": suffix,
+                  "requestMode": app_properties.get("requestMode", {}).get("value", "request")}
+        for key, value in values.items():
+            if key in app_properties:
+                app_properties[key]["value"] = value
+            else:
+                properties.append({"property": key, "value": value, "vendor": "data-marketplace"})
+        ports.append(port)
+    return ports
+
+
+def _product_defaults(spec: dict, row: dict, seed: dict, used_stands: set[tuple]) -> dict:
+    domain = next(domain for domain in seed["domains"] if domain["hall"] == spec["domain"])
+    owner_kind = row.get("owner_kind") or "bu"
+    aisle = 0 if owner_kind == "domain" else domain["capabilities"][0]["aisle"]
+    stand = 1
+    while (spec["domain"], aisle, stand) in used_stands:
+        stand += 1
+    used_stands.add((spec["domain"], aisle, stand))
+    props = {cp["property"]: cp["value"] for port in spec["outputPorts"][:1] for cp in port["customProperties"]}
+    platform = props.get("platform", "databricks")
+    groups = _json_value(row.get("browse_groups"), [])
+    return {
+        "aisle": aisle, "stand": stand, "publication": "global", "owner_kind": owner_kind,
+        "registry_entry": owner_kind == "bu", "platform": platform,
+        "registration": "native" if platform == "databricks" else "external", "certification": "none",
+        "visibility": "group" if "all_account_users" in groups else "bu", "browse_groups": groups,
+        "listing_groups": groups, "health": {"freshness_hours": 0, "completeness_pct": 0, "sla": "at_risk",
+                                               "dq_score": 0, "maturity_score": 0},
+        "use": {"reader_groups_by_bu": {}, "queries_30d": 0, "cross_bu_reads_30d": 0, "cost_eur_month": 0,
+                "use_cases": [], "weekly_queries": [], "requests_30d": 0},
+        "stars": 0, "releases": [], "open_prs": [], "request_destination": False, "promotion_stage": "Local",
+        "quality_history": [{"date": (row.get("committed_at") or "Unknown")[:10], "passed": False}],
+        "catalog": props.get("location", "").split(".")[0], "build": "domain_team", "parts": [],
+    }
+
+
+def _registry_data(seed: dict, tables: dict[str, list[dict]]) -> dict:
+    seed_products = {p["spec"]["id"]: p["registry"] for p in seed["products"]}
+    used_stands = {(p["spec"]["domain"], p["registry"]["aisle"], p["registry"]["stand"]) for p in seed["products"]}
+    contracts = {}
+    for row in tables["contracts"]:
+        if str(row.get("is_latest")).lower() not in {"true", "1"}:
+            continue
+        cid = row["contract_id"]
+        doc = _json_value(row["doc_json"], {})
+        reg = deepcopy(seed["contracts"].get(cid, {}).get("registry", {}))
+        reg.setdefault("property_results", {p["name"]: "no_rule" for s in doc.get("schema", []) for p in s.get("properties", [])})
+        dimensions = {rule["dimension"]: "unknown" for s in doc.get("schema", []) for rule in s.get("quality", [])}
+        reg.setdefault("quality_results", dimensions)
+        reg.setdefault("request_mode", "request")
+        reg.update(source=_source(row), ci=_ci(row))
+        previous = [{"doc": _json_value(old["doc_json"], {})} for old in tables["contracts"]
+                    if old["contract_id"] == cid and old["version"] != row["version"]]
+        if previous:
+            reg["previous_versions"] = previous
+        reg.setdefault("previous_versions", [])
+        if row.get("conformance"):
+            value = row["conformance"]
+            reg["conformance"] = _json_value(value, {}) if value.startswith("{") else {"status": value}
+        runs = [run for run in tables["quality_results"] if run["contract_id"] == cid]
+        if runs:
+            latest = max(runs, key=lambda run: run["run_at"])
+            reg["ci"].update(status=latest["result"], checked_at=latest["run_at"])
+            checks = _json_value(latest["checks_json"], {})
+            reg["quality_results"] = dict(dimensions)
+            if isinstance(checks, dict):
+                reg["quality_results"].update(checks)
+            else:
+                properties = {}
+                for check in checks:
+                    result = check["result"]
+                    dimension = check.get("dimension")
+                    if dimension and reg["quality_results"].get(dimension) != "failed":
+                        reg["quality_results"][dimension] = result
+                    field = check.get("field")
+                    if field and properties.get(field) != "fail":
+                        properties[field] = {"passed": "pass", "failed": "fail"}.get(result, "no_rule")
+                reg["property_results"].update(properties)
+        contracts[cid] = {"doc": doc, "registry": reg}
+
+    products = []
+    for row in sorted(tables["products"], key=lambda row: row["id"]):
+        spec = _json_value(row["spec_json"], {})
+        spec["outputPorts"] = _registry_ports(spec, [p for p in tables["ports"] if p["product_id"] == row["id"]])
+        if row["id"] in seed_products:
+            reg = deepcopy(seed_products[row["id"]])
+        else:
+            reg = _product_defaults(spec, row, seed, used_stands)
+        reg.update(source=_source(row), ci=_ci(row))
+        reg["browse_groups"] = _json_value(row.get("browse_groups"), reg.get("browse_groups", []))
+        old_parts = {part["bu"]: part for part in reg.get("parts", [])}
+        parts = []
+        for part_row in tables["product_parts"]:
+            if part_row["domain_product_id"] != row["id"]:
+                continue
+            contract = contracts[part_row["part_contract_id"]]
+            part = deepcopy(old_parts.get(part_row["bu"], {}))
+            part.update(bu=part_row["bu"], source_product=part_row["part_product_id"],
+                        contract_id=part_row["part_contract_id"], group_contract_id=part_row["implements"].rsplit("@", 1)[0],
+                        version=contract["doc"]["version"])
+            for key, value in {"part_schema": "", "status": "missing", "last_delivery": None, "sla": "Unknown"}.items():
+                part.setdefault(key, value)
+            value = part_row["conformance"]
+            contract["registry"]["conformance"] = _json_value(value, {}) if value.startswith("{") else {"status": value}
+            parts.append(part)
+        if "parts" in reg or parts:
+            reg["parts"] = parts
+        if parts:
+            reg["build"] = "parts"
+        products.append({"spec": spec, "registry": reg})
+    seed.update(products=products, contracts=contracts, repositories=deepcopy(tables["repositories"]))
+    return seed
 
 
 class TooManyKeysError(Exception):
@@ -261,6 +650,201 @@ class Value(BaseModel):
     value: str
 
 
+def _make_agent_server(catalogue_data: Callable, user_of: Callable, record_call: Callable) -> MCPServer:
+    class AuditedMCP(MCPServer):
+        async def call_tool(self, name: str, arguments: dict[str, Any], context: Context):
+            started, caller, count = time.perf_counter(), "unidentified", 0
+            try:
+                caller = user_of(context.request_context.request)
+                result = await super().call_tool(name, arguments, context)
+                # All nine tools have a dict output schema. Use compact JSON for the
+                # text twin too, so a context pack respects its byte budget on MCP.
+                payload = result.structured_content
+                count = next((len(payload[key]) for key in ("products", "domains", "terms", "nodes", "ports")
+                              if isinstance(payload.get(key), list)), 1)
+                return CallToolResult(content=[TextContent(type="text", text=json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":")))], structured_content=payload)
+            finally:
+                record_call({
+                    "time": datetime.now(UTC).isoformat(), "caller": caller, "tool": name,
+                    "argument_hash": hashlib.sha256(json.dumps(arguments, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":")).encode()).hexdigest(),
+                    "result_count": count, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                })
+
+    # Apps terminates OAuth and supplies the trusted identity/token headers.
+    # Stateless transport reads those headers again on every call, including after
+    # a caller switch. The ASGI route shares the parent FastAPI lifespan.
+    agent = AuditedMCP("Data Marketplace")
+    def read_tool():
+        return agent.tool(annotations=ToolAnnotations(
+            read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
+
+    async def snapshot(ctx: Context) -> dict:
+        try:
+            return await run_in_threadpool(catalogue_data, ctx.request_context.request)
+        except HTTPException as error:
+            raise ToolError(str(error.detail)) from error
+
+    def product_of(current, product_id):
+        product = next((p for p in current["products"] if p["spec"]["id"] == product_id), None)
+        if product is None:
+            raise ToolError("Unknown product")
+        return product
+
+    def contract_of(current, product_id, port_id):
+        product = product_of(current, product_id)
+        port = next((p for p in product["spec"].get("outputPorts", []) if p["id"] == port_id), None)
+        if port is None:
+            raise ToolError("Unknown output port")
+        contract = current["contracts"].get(port.get("contractId"))
+        if contract is None:
+            raise ToolError("Unknown port contract")
+        return contract
+
+    def context_pack_of(current, product_id, port_id):
+        try:
+            return build_context_pack(current, product_id, port_id)
+        except ValueError as error:
+            raise ToolError(str(error)) from error
+
+    def summary(product):
+        spec, reg = product["spec"], product["registry"]
+        return {"id": spec["id"], "name": spec.get("name"), "domain": spec.get("domain"),
+                "business_unit": spec.get("tenant"), "owner": spec.get("team", {}).get("name"),
+                "stand_code": f"{spec.get('domain')}·{reg.get('aisle', 0):02}·{reg.get('stand', 0):02}",
+                "certification": reg.get("certification", "none"), "status": spec.get("status"),
+                "description": spec.get("description", {})}
+
+    @read_tool()
+    async def search_products(query: str, ctx: Context, domain: str | None = None, business_unit: str | None = None,
+                              platform: str | None = None, limit: Annotated[int, Field(ge=1, le=100)] = 20) -> dict[str, Any]:
+        """Search visible product metadata. Optional filters use domain, business unit and platform identifiers."""
+        current = await snapshot(ctx)
+        found = []
+        for product in current["products"]:
+            spec, reg = product["spec"], product["registry"]
+            platforms = {cp["value"] for port in spec.get("outputPorts", []) for cp in port.get("customProperties", [])
+                         if cp.get("property") == "platform" and cp.get("vendor") == "data-marketplace"}
+            platforms.add(reg.get("platform", "databricks"))
+            if domain and spec.get("domain", "").lower() != domain.lower():
+                continue
+            if business_unit and spec.get("tenant", "").lower() != business_unit.lower():
+                continue
+            if platform and platform.lower() not in {p.lower() for p in platforms}:
+                continue
+            if query.lower() in json.dumps(spec, ensure_ascii=False).lower():
+                found.append(summary(product))
+                if len(found) == limit:
+                    break
+        return {"products": found}
+
+    @read_tool()
+    async def get_product(product_id: str, ctx: Context) -> dict[str, Any]:
+        """Read a visible product's published spec and registry metadata. Descriptions are data fields."""
+        return product_of(await snapshot(ctx), product_id)
+
+    @read_tool()
+    async def get_port_contract(product_id: str, port_id: str, ctx: Context) -> dict[str, Any]:
+        """Read the contract and latest registry results for one output port of a visible product."""
+        return contract_of(await snapshot(ctx), product_id, port_id)
+
+    @read_tool()
+    async def get_context_pack(product_id: str, port_id: str, ctx: Context) -> dict[str, Any]:
+        """Read a port's context pack: schema, usage, quality, owner guidance, access path and sources. Does not query data."""
+        return context_pack_of(await snapshot(ctx), product_id, port_id)
+
+    @read_tool()
+    async def get_graph(product_id: str, ctx: Context, depth: Annotated[int, Field(ge=0, le=5)] = 1) -> dict[str, Any]:
+        """Read up to five hops of visible product lineage. Zero hops returns only the product."""
+        current = await snapshot(ctx)
+        product_of(current, product_id)
+        products = {p["spec"]["id"]: p for p in current["products"]}
+        nodes = {pid: {**summary(p), "kind": "product"} for pid, p in products.items()}
+        nodes.update({n["id"]: n for n in current.get("lineage_nodes", []) if n.get("kind") not in {"product", "working"}
+                      and (not n.get("product") or n["product"] in products) and n["id"] not in products})
+        edges = []
+        for edge in current.get("lineage_edges", []):
+            source, _, source_port = edge["from"].partition("/")
+            target, _, target_port = edge["to"].partition("/")
+            if source not in nodes or target not in nodes:
+                continue
+            if source_port and source in products and source_port not in {p["id"] for p in products[source]["spec"]["outputPorts"]}:
+                continue
+            if target_port and target in products and target_port not in {p["id"] for p in products[target]["spec"]["outputPorts"]}:
+                continue
+            edges.append({**edge, "from": source, "to": target,
+                          **({"from_port": source_port} if source_port else {}), **({"to_port": target_port} if target_port else {})})
+        for pid, product in products.items():
+            for port in product["spec"].get("inputPorts", []):
+                if port.get("name") in products and not any(e["from"] == port["name"] and e["to"] == pid for e in edges):
+                    edges.append({"from": port["name"], "to": pid, "declared": True, "observed": False, "level": "product"})
+        selected = {product_id}
+        for _ in range(depth):
+            selected |= {endpoint for edge in edges if edge["from"] in selected or edge["to"] in selected
+                         for endpoint in (edge["from"], edge["to"])}
+        return {"nodes": [nodes[pid] for pid in sorted(selected)],
+                "edges": [edge for edge in edges if edge["from"] in selected and edge["to"] in selected]}
+
+    @read_tool()
+    async def get_quality(product_id: str, ctx: Context) -> dict[str, Any]:
+        """Read each visible output port's quality rules, latest results and SLA state. Does not run checks."""
+        current = await snapshot(ctx)
+        product = product_of(current, product_id)
+        ports = []
+
+        def rules(record, path):
+            return [{"path": path, "rule": rule} for rule in record.get("quality", [])] + [rule
+                for key in ("schema", "properties") for index, child in enumerate(record.get(key, []))
+                for rule in rules(child, f"{path}/{key}/{index}")]
+
+        for port in product["spec"].get("outputPorts", []):
+            contract = contract_of(current, product_id, port["id"])
+            doc, reg = contract["doc"], contract.get("registry", {})
+            ports.append({"port_id": port["id"], "contract_id": doc.get("id"), "rules": rules(doc, "contract"),
+                          "latest": reg.get("ci", {}), "dimensions": reg.get("quality_results", {}),
+                          "columns": reg.get("property_results", {}), "sla_properties": doc.get("slaProperties", [])})
+        return {"product_id": product_id, "health": product["registry"].get("health", {}), "ports": ports}
+
+    @read_tool()
+    async def get_access_path(product_id: str, port_id: str, ctx: Context) -> dict[str, Any]:
+        """Read where and what to request for a visible port. Does not send requests, approve or grant access."""
+        return context_pack_of(await snapshot(ctx), product_id, port_id)["access"]
+
+    @read_tool()
+    async def list_domains(ctx: Context) -> dict[str, Any]:
+        """List the marketplace's published domain taxonomy."""
+        return {"domains": (await snapshot(ctx)).get("domains", [])}
+
+    @read_tool()
+    async def list_terms(ctx: Context, query: str | None = None) -> dict[str, Any]:
+        """List authoritative term links from visible products and their output contracts, optionally filtered by text."""
+        current = await snapshot(ctx)
+        terms = {}
+
+        def collect(record):
+            if isinstance(record, dict):
+                for definition in record.get("authoritativeDefinitions", []):
+                    url = definition.get("url", "")
+                    term_id = url.rstrip("/").split("/")[-2] if "/" in url else url
+                    term = {**definition, "name": current.get("glossary_terms", {}).get(term_id, definition.get("description", term_id))}
+                    if url and (not query or query.lower() in json.dumps(term, ensure_ascii=False).lower()):
+                        terms[url] = term
+                for value in record.values():
+                    collect(value)
+            elif isinstance(record, list):
+                for item in record:
+                    collect(item)
+
+        for product in current["products"]:
+            collect(product["spec"])
+            for port in product["spec"].get("outputPorts", []):
+                collect(contract_of(current, product["spec"]["id"], port["id"])["doc"])
+        return {"terms": [terms[url] for url in sorted(terms)]}
+
+    return agent
+
+
 def create_app(
     store: Store | None = None,
     user_client: Callable[[str], Any] | None = None,
@@ -270,13 +854,73 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        close = getattr(_app.state.store, "close", None)
-        if callable(close):
-            close()
+        async with agent_server.session_manager.run():
+            try:
+                yield
+            finally:
+                close = getattr(_app.state.store, "close", None)
+                if callable(close):
+                    close()
 
     app = FastAPI(title="Data Marketplace prototype", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.store = resolved_store
+    registry_mode = os.getenv("MKT_DATA_SOURCE") == "registry"
+    registry_schema = os.getenv("MKT_REGISTRY_SCHEMA", "")
+    warehouse = os.getenv("DATABRICKS_WAREHOUSE_ID", "")
+    registry_cache: dict[bytes, tuple[float, dict]] = {}
+    registry_lock = threading.Lock()
+
+    def registry_tables(request: Request) -> dict:
+        token = (request.headers.get("x-forwarded-access-token") or "").strip()
+        if not token:
+            raise HTTPException(503, "Missing user access token", headers={"Cache-Control": "no-store"})
+        if not warehouse or not re.fullmatch(r"[\w-]+\.[\w-]+", registry_schema):
+            raise HTTPException(503, "Registry is not configured", headers={"Cache-Control": "no-store"})
+        # A token change must cause a fresh permission check, even for the same identity header.
+        key = hashlib.sha256(token.encode()).digest()
+        now = time.monotonic()
+        with registry_lock:
+            for expired in [key for key, (until, _) in registry_cache.items() if until <= now]:
+                del registry_cache[expired]
+            if key in registry_cache:
+                return registry_cache[key][1]
+        try:
+            workspace_client = make_user_client(token)
+            tables = {name: _registry_query(workspace_client, warehouse, registry_schema, name) for name in REGISTRY_TABLES}
+        except Exception as error:
+            raise HTTPException(503, "Registry unavailable", headers={"Cache-Control": "no-store"}) from error
+        with registry_lock:
+            registry_cache[key] = (time.monotonic() + REGISTRY_CACHE_SECONDS, tables)
+        return tables
+
+    @app.get("/api/registry/status")
+    def registry_status(request: Request) -> JSONResponse:
+        if not registry_mode:
+            return JSONResponse({"mode": "seed"})
+        tables = registry_tables(request)
+        return JSONResponse({
+            "mode": "registry", "schema": registry_schema,
+            "counts": {name: len(rows) for name, rows in tables.items()},
+            "committed_at": max((r["committed_at"] for r in tables["products"] if r.get("committed_at")), default=None),
+            "last_sync_at": max((r["last_sync_at"] for r in tables["repositories"] if r.get("last_sync_at")), default=None),
+        }, headers={"Cache-Control": "no-store"})
+
+    def catalogue_data(request: Request) -> dict:
+        tables = registry_tables(request) if registry_mode else None
+        try:
+            text = (STATIC / "data.js").read_text()
+            seed = json.loads(text.removeprefix("window.MKT_DATA = ").rstrip().removesuffix(";"))
+            return _registry_data(seed, tables) if tables is not None else seed
+        except Exception as error:
+            message = "Registry data unavailable" if registry_mode else "Catalogue unavailable"
+            raise HTTPException(503, message, headers={"Cache-Control": "no-store"}) from error
+
+    if registry_mode:
+        @app.get("/data.js")
+        def registry_data(request: Request) -> Response:
+            data = catalogue_data(request)
+            return Response("window.MKT_DATA = " + json.dumps(data) + ";", media_type="application/javascript",
+                            headers={"Cache-Control": "no-store"})
 
     def in_databricks_apps() -> bool:
         return bool(os.getenv("DATABRICKS_APP_NAME") or os.getenv("DATABRICKS_APP_PORT"))
@@ -298,6 +942,49 @@ def create_app(
         if in_databricks_apps():
             raise HTTPException(status_code=401, detail="Missing user identity header")
         return LOCAL_USER
+
+    audit_entries: deque[dict] = deque(maxlen=500)
+    audit_lock = threading.Lock()
+
+    def record_call(entry: dict) -> None:
+        with audit_lock:
+            audit_entries.append(entry)
+            print(json.dumps(entry, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+    agent_server = _make_agent_server(catalogue_data, user_of, record_call)
+    app.router.routes.extend(agent_server.streamable_http_app(
+        host="0.0.0.0", stateless_http=True, json_response=True, streamable_http_path="/mcp").routes)
+
+    @app.middleware("http")
+    async def agent_identity(request: Request, call_next):
+        if request.url.path == "/mcp":
+            try:
+                user_of(request)
+            except HTTPException as error:
+                return JSONResponse({"detail": error.detail}, status_code=error.status_code,
+                                    headers={"Cache-Control": "no-store"})
+        response = await call_next(request)
+        if request.url.path == "/mcp":
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/context-pack/{product_id}/{port_id}")
+    def context_pack(product_id: str, port_id: str, request: Request) -> JSONResponse:
+        user_of(request)
+        current = catalogue_data(request)
+        try:
+            pack = build_context_pack(current, product_id, port_id)
+        except ValueError as error:
+            raise HTTPException(404 if str(error).startswith("Unknown") else 413, str(error),
+                                headers={"Cache-Control": "no-store"}) from error
+        return JSONResponse(pack, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/agent-audit")
+    def agent_audit(request: Request) -> JSONResponse:
+        caller = user_of(request)
+        with audit_lock:
+            entries = [entry for entry in audit_entries if entry["caller"] == caller]
+        return JSONResponse({"entries": entries}, headers={"Cache-Control": "no-store"})
 
     def check(key: str) -> None:
         if not key.startswith(KEY_PREFIX) or len(key) > MAX_KEY:

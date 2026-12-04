@@ -270,9 +270,10 @@ def test_css_has_no_banned_patterns():
     css = (PROTOTYPE / "styles.css").read_text()
     assert not re.search(r"background-clip\s*:\s*text|backdrop-filter\s*:", css)
     for shadow in re.findall(r"box-shadow\s*:\s*([^;}]+)", css):
-        values = re.findall(r"(-?[\d.]+)(?:px|rem)\b", shadow)
-        if len(values) >= 3:
-            assert float(values[2]) > 0, shadow
+        for layer in re.split(r",\s*(?![^()]*\))", shadow):
+            values = re.findall(r"(-?[\d.]+)(?:px|rem)\b", layer)
+            if len(values) >= 3:
+                assert float(values[2]) > 0, layer
     for value, unit in re.findall(r"border-left\s*:\s*([\d.]+)(px|rem)", css):
         assert float(value) * (16 if unit == "rem" else 1) <= 1
     assert "prefers-reduced-motion" in css
@@ -307,6 +308,36 @@ def test_acrylic_palette_shapes_and_elevation_are_tokens():
     }.items():
         assert re.search(rf"--radius-{token}\s*:\s*{radius}px\b", css), token
     assert re.search(r"--lift\s*:[^;]*0 1px 2px[^;]*0 8px 24px", css)
+
+
+def test_certification_has_one_shared_stamp_grammar():
+    css = (PROTOTYPE / "certification.css").read_text()
+    for tier in ("gold", "silver", "bronze", "none"):
+        assert f".certification--{tier}" in css
+    assert re.search(r"\.certification--gold\s*\{[^}]*background:\s*var\(--petrol\)", css)
+    assert re.search(r"\.certification--silver\s*\{[^}]*border:\s*3px double", css)
+    assert re.search(r"\.certification--bronze\s*\{[^}]*border-style:\s*solid", css)
+    assert re.search(r"\.certification--none\s*\{[^}]*border-style:\s*dashed", css)
+    assert '@import url("certification.css")' in (PROTOTYPE / "styles.css").read_text()
+    for image in ("anatomy.html", "journey.html"):
+        assert '<link rel="stylesheet" href="../certification.css">' in (PROTOTYPE / "readme-art" / image).read_text()
+
+
+def test_selected_rows_have_no_side_bar_and_small_text_has_a_floor():
+    css = (PROTOTYPE / "styles.css").read_text()
+    assert "inset 3px 0 0" not in css
+    selected = re.search(r"\.directory-row\.is-selected\s*\{([^}]+)\}", css)[1]
+    assert "var(--lit-wash)" in selected and "var(--lit-ring)" in selected
+    for size, unit in re.findall(r"font-size:\s*([\d.]+)(px|rem)\b", css):
+        assert float(size) * (16 if unit == "rem" else 1) >= 12, (size, unit)
+    assert "#c2ced1" not in (PROTOTYPE / "index.html").read_text()
+
+
+def test_hover_and_focus_do_not_apply_lit_selection_colours():
+    css = (PROTOTYPE / "styles.css").read_text()
+    for selectors, declarations in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if re.search(r":(?:hover|focus(?:-visible|-within)?)\b", selectors):
+            assert not re.search(r"var\(--lit(?:-[\w-]+)?\)", declarations), selectors.strip()
 
 
 def test_architecture_has_native_sources_and_fixed_canvas():
@@ -895,7 +926,15 @@ def test_group_tower_night_set_and_render_group():
             for sel in selectors:
                 assert ".group-view" in sel, f"Night-set token leaked outside Group view selector: {sel}"
         if any(".group-view" in sel for sel in selectors):
-            assert "box-shadow" not in body.lower(), f"Shadow forbidden on Group view: {selector_list}"
+            for shadow in re.findall(r"box-shadow\s*:\s*([^;]+)", body, re.I):
+                assert all(re.search(r"\.is-(?:row-|col-)?selected\b", sel) for sel in selectors), (
+                    f"Only selected Group plates and keylines may use rings: {selector_list}"
+                )
+                if shadow.strip() != "var(--lit-ring)":
+                    for layer in shadow.split(","):
+                        assert layer.strip().startswith("inset "), f"Depth shadow forbidden on Group view: {shadow}"
+                        lengths = re.findall(r"-?\d+(?:\.\d+)?(?:px)?", layer.split("var(")[0])
+                        assert len(lengths) in (3, 4) and float(lengths[2].removesuffix("px")) == 0, shadow
             assert "gradient(" not in body.lower(), f"Gradient forbidden on Group view: {selector_list}"
     assert tower_rules >= 10
 
@@ -909,6 +948,9 @@ def test_group_tower_night_set_and_render_group():
     assert "data-matrix-bu" in body
 
     design_md = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
+    full_design = re.search(r"^Full:\s*(\S+)", design_md, re.M)
+    if full_design:
+        design_md = (ROOT / full_design[1]).read_text(encoding="utf-8")
     assert "### Night set" in design_md
     assert "The Tower Rule" in design_md
     for token in expected_tokens:

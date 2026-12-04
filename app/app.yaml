@@ -2,3 +2,11 @@ command: ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "
 env:
   - name: MKT_POSTGRES_ENDPOINT
     valueFrom: state-store
+  # Enable registry mode with a SQL warehouse resource and the sql user scope.
+  # deploy.sh enables these entries in .build/app.yaml for registry deployments.
+  # - name: MKT_DATA_SOURCE
+  #   value: registry
+  # - name: MKT_REGISTRY_SCHEMA
+  #   value: dpm_e2e.registry
+  # - name: DATABRICKS_WAREHOUSE_ID
+  #   valueFrom: sql-warehouse

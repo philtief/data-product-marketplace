@@ -8,6 +8,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="../fonts.css">
   <link rel="stylesheet" href="art.css">
+  <link rel="stylesheet" href="../certification.css">
   <script src="../data.js"></script>
 </head>
 <body>
@@ -246,9 +247,9 @@
             <div class="mini-prod-meta">
               <span class="mini-prod-owner">${esc(ownerBuName)}</span>
               <span aria-hidden="true">·</span>
-              <span class="mini-cert">
+              <span class="mini-cert certification certification--${reg.certification}">
                 <svg class="mini-cert-icon" aria-hidden="true"><use href="#i-shield"/></svg>
-                <span>${esc(capFirst(reg.certification))}</span>
+                <span>${reg.certification === "none" ? "Uncertified" : esc(capFirst(reg.certification))}</span>
               </span>
             </div>
           </div>

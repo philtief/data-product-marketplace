@@ -71,12 +71,16 @@ PROFILE=my-profile ./deploy.sh
 
 The bundle creates a Lakebase project that suspends after five idle minutes. Review the resources and permissions before deployment. `EXPECTED_HOST` optionally pins deployment to a workspace you choose. See [the server guide](app/README.md) for identity headers and storage behavior.
 
+To show a registry instead of the sample data, deploy in registry mode: the app then reads the registry's Delta tables as the signed-in user through a SQL warehouse. The [server guide](app/README.md) lists the settings.
+
+Agents read the same catalogue through the app's MCP endpoint, `/mcp`: nine read-only tools, including a context pack per output port with its contract, quality results, terms of use and a sample query. They see only what the signed-in user can see, and every call is audited. See [For agents: MCP](app/README.md#for-agents-mcp).
+
 ## Tests
 
 With cached Python dependencies and an installed Playwright and Chromium:
 
 ```bash
-uvx --offline --with jsonschema --with fastapi --with httpx pytest -q
+uvx --offline --with jsonschema --with fastapi --with httpx --with 'mcp==2.3.0' pytest -q
 node tests/browser_smoke.cjs
 ```
 

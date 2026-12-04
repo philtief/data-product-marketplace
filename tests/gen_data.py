@@ -119,7 +119,7 @@ GLOSSARY_TERMS = {
     "TERM-MKT-0002": "Attributed quote count",
     "TERM-POL-0005": "Policy endorsement identifier",
     "TERM-POL-0006": "Servicing effective date",
-    "TERM-POL-0007": "Agreement terms action",
+    "TERM-POL-0007": "Policy service action",
     "TERM-FIN-0001": "Subledger journal identifier",
     "TERM-FIN-0002": "Chart of accounts code",
     "TERM-FIN-0003": "Financial reporting posting amount",
@@ -650,7 +650,7 @@ def build_marketplace_kpis_product(template, contracts, lineage_edges):
         {"name": "week", "logicalType": "date", "description": "ISO Monday starting the reporting week.", "required": True, "classification": "internal", "semanticType": "dimension", "transformLogic": "week", "authoritativeDefinitions": [term_entry("TERM-KPI-0001")]},
         {"name": "bu", "logicalType": "string", "description": "Business unit code or GROUP.", "required": True, "classification": "internal", "semanticType": "dimension", "transformLogic": "bu", "authoritativeDefinitions": [term_entry("TERM-KPI-0002")]},
         {"name": "region", "logicalType": "string", "description": "Operating region (EU West or APAC).", "required": True, "classification": "internal", "semanticType": "dimension", "transformLogic": "region", "authoritativeDefinitions": [term_entry("TERM-KPI-0003")]},
-        {"name": "domain", "logicalType": "string", "description": "Domain hall code (A1-E4).", "required": True, "classification": "internal", "semanticType": "dimension", "transformLogic": "domain", "authoritativeDefinitions": [term_entry("TERM-KPI-0004")]},
+        {"name": "domain", "logicalType": "string", "description": "Domain hall code (A1-E2).", "required": True, "classification": "internal", "semanticType": "dimension", "transformLogic": "domain", "authoritativeDefinitions": [term_entry("TERM-KPI-0004")]},
         {"name": "products_listed", "logicalType": "number", "description": "Local products, global domain products and BU registry entries.", "required": True, "classification": "internal", "semanticType": "measure", "transformLogic": "COUNT(DISTINCT product_id)", "authoritativeDefinitions": [term_entry("TERM-KPI-0005")]},
         {"name": "ports_under_contract", "logicalType": "number", "description": "Share of output ports whose ODCS contract validates.", "required": True, "classification": "internal", "semanticType": "measure", "transformLogic": "100.0 * SUM(CASE WHEN contract_valid THEN 1 ELSE 0 END) / COUNT(port_id)", "authoritativeDefinitions": [term_entry("TERM-KPI-0006")]},
         {"name": "contract_tests_passing", "logicalType": "number", "description": "Share of contracts whose last test in the past seven days passed.", "required": True, "classification": "internal", "semanticType": "measure", "transformLogic": "100.0 * SUM(CASE WHEN ci_passed_7d THEN 1 ELSE 0 END) / COUNT(contract_id)", "authoritativeDefinitions": [term_entry("TERM-KPI-0007")]},
@@ -1228,11 +1228,11 @@ def build_data():
     # Add 5 explicit local drafts (2 owned by the pretend user's group in C1·03, 3 owned by other groups).
     template = copy.deepcopy(products[0])
     extra_drafts = [
-        make_draft(template, contracts, "motor_claims_triage_draft", "Motor case handling draft", "C1", 3, "BU-A", "bu_a_claims_notification_owners", "bu_a_claims_stewards", "#bu-a-claims", "triage_scores", "Triage scores", incomplete=False),
-        make_draft(template, contracts, "claims_intake_draft", "Service requests draft", "C1", 3, "BU-A", "bu_a_claims_notification_owners", "", "", "intake_events", "Intake events", incomplete=True),
+        make_draft(template, contracts, "motor_claims_triage_draft", "Motor claim triage draft", "C1", 3, "BU-A", "bu_a_claims_notification_owners", "bu_a_claims_stewards", "#bu-a-claims", "triage_scores", "Triage scores", incomplete=False),
+        make_draft(template, contracts, "claims_intake_draft", "Claim intake draft", "C1", 3, "BU-A", "bu_a_claims_notification_owners", "", "", "intake_events", "Intake events", incomplete=True),
         make_draft(template, contracts, "policy_renewal_draft", "Policy renewal draft", "B2", 1, "BU-A", "bu_a_policy_owners", "bu_a_policy_stewards", "#bu-a-policy", "renewal_draft", "Renewal draft", incomplete=False),
         make_draft(template, contracts, "finance_close_draft", "Finance close draft", "D1", 2, "BU-C", "bu_c_d1_owners", "bu_c_d1_stewards", "#bu-c-finance", "close_lines", "Close lines", incomplete=False),
-        make_draft(template, contracts, "pricing_tariff_draft", "Pricing tariff draft", "B2", 2, "BU-C", "bu_c_b4_owners", "bu_c_b4_stewards", "#bu-c-pricing", "tariff_draft", "Tariff draft", incomplete=False),
+        make_draft(template, contracts, "pricing_tariff_draft", "Pricing tariff draft", "B2", 2, "BU-C", "bu_c_b2_owners", "bu_c_b2_stewards", "#bu-c-pricing", "tariff_draft", "Tariff draft", incomplete=False),
     ]
     products.extend(extra_drafts)
 
@@ -1251,7 +1251,7 @@ def build_data():
             capability = next(c["name"] for d in data["domains"] if d["hall"] == hall for c in d["capabilities"] if c["aisle"] == aisle)
             pid = f"{bu['id'].lower().replace('-', '_')}_{hall.lower()}_{aisle:02}_{i + 1:03}"
             owner = f"{bu['id'].lower().replace('-', '_')}_{hall.lower()}_owners"
-            name = f"{capability.removesuffix(' Management')}, {['motor', 'property', 'commercial', 'travel', 'liability'][i % 5]} {i + 1}"
+            name = f"{capability.removesuffix(' Management')}, {['motor', 'property', 'commercial', 'travel', 'liability'][i % 5]} {i + 1} ({bu['name']})"
             product = copy.deepcopy(template)
             product.update(id=pid, name=name, version="1.0.0", status="active", type=["sourceAligned", "aggregate", "consumerAligned"][serial % 3], domain=hall, aisle=aisle, tenant=bu["id"], publication="local", owner_kind="bu", registry_entry=False, catalog=f"{bu['id'].lower().replace('-', '_')}_local", certification=["gold", "silver", "bronze", "none"][serial % 4], inputPorts=[], open_prs=[], request_destination=True, promotion_stage=["Local", "Local", "Nominated", "In group review"][serial % 4])
             product.pop("sunset_date", None)
@@ -1728,7 +1728,7 @@ def build_data():
             "group": "bu_a_claims_notification_owners",
             "product": "motor_claims_triage_draft",
             "pr_number": 549,
-            "summary": "Review PR #549: Publish Motor case handling draft to BU A",
+            "summary": "Review PR #549: Publish motor claim triage draft to BU A",
             "due": "Open 1 day",
             "url": "https://git.example/products/pull/549",
             "external": True,

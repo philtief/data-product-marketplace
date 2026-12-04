@@ -42,6 +42,50 @@ async function serve() {
   return { server, url };
 }
 
+async function checkAgentFeatures(page, visit, noOverflow) {
+  await visit("product/motor_claims_notification");
+  await page.getByRole("tab", { name: "Ports and contracts", exact: true }).click();
+  const sections = page.locator("[data-agent-port]");
+  assert.equal(await sections.count(), 4, "Each output port shows what agents receive.");
+  const names = ["search_products", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms"];
+  for (const section of await sections.all()) {
+    assert(await section.getByRole("heading", { name: "For agents", exact: true }).isVisible());
+    for (const name of names) assert((await section.locator(".agent-tools").innerText()).includes(name));
+    assert((await section.locator("[data-agent-endpoint]").innerText()).includes("/mcp"));
+    const port = await section.getAttribute("data-agent-port");
+    const expected = await page.evaluate(port => window.MKT_CONTEXT_PACK(window.MKT_DATA, "motor_claims_notification", port), port);
+    const toggle = section.locator("summary");
+    await toggle.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    assert(await toggle.evaluate(el => document.activeElement === el), "The JSON disclosure is in the keyboard tab order.");
+    await page.keyboard.press("Enter");
+    assert(await section.locator("details").evaluate(el => el.open));
+    assert.deepEqual(JSON.parse(await section.locator("[data-agent-json]").innerText()), expected);
+    assert((await section.innerText()).includes(expected.quality.latest.status));
+    assert((await section.innerText()).includes(expected.sources.contract.commit));
+    await page.keyboard.press("Tab");
+    assert(await section.locator("[data-agent-json]").evaluate(el => document.activeElement === el), "The JSON can be scrolled with the keyboard.");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    assert(!(await section.locator("details").evaluate(el => el.open)));
+  }
+  const first = sections.first();
+  await first.scrollIntoViewIfNeeded();
+  await noOverflow("Agent context summary");
+  await first.screenshot({path: path.join(artifactDir, "for-agents.png")});
+  await page.setViewportSize({width: 390, height: 844});
+  await first.getByRole("heading", {name: "For agents", exact: true}).scrollIntoViewIfNeeded();
+  await noOverflow("Phone agent context summary");
+  await page.screenshot({path: path.join(artifactDir, "for-agents-mobile.png")});
+  await first.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  await first.locator("summary").scrollIntoViewIfNeeded();
+  await noOverflow("Phone agent context JSON");
+  await page.screenshot({path: path.join(artifactDir, "for-agents-json-mobile.png")});
+  await page.setViewportSize({width: 1440, height: 900});
+}
+
 async function checkTask19Features(page, visit, panel, noOverflow) {
   await page.setViewportSize({ width: 1440, height: 1250 });
   await visit("mine");
@@ -207,6 +251,9 @@ async function checkTask17Features(page, visit, noOverflow) {
   assert((await groupContract.locator("pre").innerText()).includes('version: "2.0.0"'), "The implemented older group version remains viewable.");
   await groupContract.locator("summary").click();
   await noOverflow("Parts conformance");
+  assert(await page.locator(".part-contract summary").evaluateAll(els => els.every(el => getComputedStyle(el).listStyleType === "none" && el.querySelector('svg use[href="#i-chevron"]'))), "Part disclosures use the app chevron.");
+  assert(await page.locator(".parts-table tbody th").evaluateAll(els => els.every(el => getComputedStyle(el).backgroundColor === "rgb(255, 255, 255)")), "Parts BU cells use neutral plates; source stand codes carry the hall.");
+  await checkStandHeaderMetadata(page);
   await page.screenshot({ path: path.join(artifactDir, "parts-conformance.png") });
 
   await visit("bu/BU-A");
@@ -387,7 +434,10 @@ async function checkAppState(page, visit, panel, selectScope) {
   assert.equal(await serviceRow.count(), 1, "A sent request is logged even after the panel is closed.");
   assert.equal(await serviceRow.locator(".request-purpose").getAttribute("title"), purpose);
   assert.equal(await serviceRow.locator("td").nth(1).innerText(), "Notifications");
-  assert.equal(await serviceRow.locator("time[datetime]").count(), 1);
+assert.equal(await serviceRow.locator("time[datetime]").count(), 1);
+const requestReferences = await page.locator(".request-log tbody tr td:nth-child(6) code").allTextContents();
+assert.equal(requestReferences.length, 2);
+assert.equal(new Set(requestReferences).size, requestReferences.length, "Distinct requests must keep unique references after reload.");
   await page.screenshot({ path: path.join(artifactDir, "my-requests.png") });
 
   await visit(`product/${product}`);
@@ -490,6 +540,7 @@ async function checkDomainProducts(page, visit, panel, noOverflow) {
   assert((await contribution.innerText()).includes("global_claims_domain_owners"));
   await visit("product/motor_claims_notification");
   assert.equal(await page.locator(".registry-notice").innerText(), "Listed for the registry. Access through BU A.");
+  await checkStandHeaderMetadata(page);
   await page.getByRole("button", { name: /^Propose a change(?: as a consumer)?$/ }).click();
   await panel.locator("#change-kind").selectOption("contribute");
   await panel.locator("#contribution-product").selectOption("claims_notification_group");
@@ -911,7 +962,7 @@ async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
   // 2. First-run guide note on Find (stored under mkt.* key)
   await visit("find");
   assert(await page.locator(".guide-note").isVisible(), "First-run guide note must appear on Find until dismissed.");
-  assert((await page.locator(".guide-note").innerText()).includes("New here? Five short tours show how to run products, find data, change contracts and steer the marketplace."));
+  assert((await page.locator(".guide-note").textContent()).includes("New here? Five short tours show how to run products, find data, change contracts and steer the marketplace."), "The compact guide line keeps the full introduction for screen readers.");
   assert.equal(await page.locator('.guide-note a[href="#/guide"]').innerText(), "Open the guide");
   await page.locator('[data-action="dismiss-guide-note"]').click();
   assert.equal(await page.locator(".guide-note").count(), 0);
@@ -934,6 +985,7 @@ async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
   await page.screenshot({ path: path.join(artifactDir, "guide.png") });
   await page.setViewportSize({ width: 1440, height: 1880 });
   await noOverflow("Guide personas capture");
+  await checkAcrylicPlates(page, ".workflow-card");
   await page.screenshot({ path: path.join(artifactDir, "guide-personas.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -1085,7 +1137,7 @@ async function checkTask12Features(page, visit, panel, noOverflow, selectScope) 
   assert.deepEqual(snowRows.sort(), ["actuarial_loss_triangles", "claims_payments_ledger", "claims_recovery_tracker", "risk_exposure_ledger"]);
   assert.equal(await page.locator('[data-row] .platform-mark').count(), 4);
   assert((await page.locator('[data-row] .platform-mark').allTextContents()).every(t => t === "Snowflake"));
-  assert.equal(await page.locator(".hall:not(.is-collapsed)").count(), 3, "Snowflake filter must keep only C2, D2 and D3 expanded.");
+  assert.equal(await page.locator(".hall:not(.is-collapsed)").count(), 3, "Snowflake filter must keep only C1, D1 and D2 expanded.");
   assert.equal(await page.locator(".aisle-strip.is-lit").count(), 4, "Four aisles hold Snowflake products.");
   await noOverflow("Platform filter Snowflake");
   await page.screenshot({ path: path.join(artifactDir, "platform-filter.png") });
@@ -1229,6 +1281,8 @@ async function checkTask13Features(page, visit, panel, noOverflow, selectScope, 
   assert.equal(await draftRow.locator(".weekly-chart").count(), 0, "Drafts show publish checklist instead of query charts.");
   await page.setViewportSize({ width: 1440, height: 1120 });
   await noOverflow("Owner home");
+  await checkCertificationStamps(page);
+  await checkAcrylicPlates(page, ".needs-you-item");
   await page.screenshot({ path: path.join(artifactDir, "owner-home.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -1268,6 +1322,7 @@ async function checkTask13Features(page, visit, panel, noOverflow, selectScope, 
   await page.evaluate(() => document.activeElement?.blur());
   await page.setViewportSize({ width: 1440, height: 1180 });
   await noOverflow("group data office KPIs home");
+  assert(await page.locator(".kpi-table thead th, .kpi-table tbody tr:not(.is-selected) th").evaluateAll(els => els.every(el => getComputedStyle(el).backgroundColor === "rgb(255, 255, 255)")), "KPI headers and row heads are white with rules.");
   await page.screenshot({ path: path.join(artifactDir, "gdo-kpis.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -1362,6 +1417,186 @@ async function checkTask13Features(page, visit, panel, noOverflow, selectScope, 
   );
   assert((await panel.locator(".external-request-box").innerText()).includes("goes to the access management system directly"));
   await page.keyboard.press("Escape");
+}
+
+async function checkFindViewport(page, visit) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await visit("find");
+  await page.evaluate(() => document.fonts.ready);
+  const desktop = await page.evaluate(() => {
+    const plan = document.querySelector(".hall-plan").getBoundingClientRect();
+    const main = document.querySelector("#main").getBoundingClientRect();
+    const bottom = Math.min(innerHeight, main.bottom);
+    const visibleHeight = Math.max(0, Math.min(plan.bottom, bottom) - Math.max(plan.top, main.top, 0));
+    const hallC = document.querySelector('.family-C .hall').getBoundingClientRect();
+    return { top: plan.top, height: plan.height, visibleHeight, planShare: visibleHeight / plan.height, viewportShare: visibleHeight / innerHeight, hallCBottom: hallC.bottom, bottom };
+  });
+  assert(desktop.planShare >= .5 && desktop.viewportShare >= .5, `At least half the hall plan and half the viewport height must show: ${JSON.stringify(desktop)}`);
+  assert(desktop.hallCBottom <= desktop.bottom, `Hall C's first stand and aisles must fit above the desktop footer: ${JSON.stringify(desktop)}`);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".rail-links .region").waitFor({ state: "attached" });
+  const mobile = await page.evaluate(() => {
+    const main = document.querySelector("#main").getBoundingClientRect();
+    const heading = document.querySelector("main h1").getBoundingClientRect();
+    const plan = document.querySelector(".hall-plan").getBoundingClientRect();
+    const firstHall = document.querySelector(".hall").getBoundingClientRect();
+    const controls = [".ask-button", ".views-select", ".scope-picker"].map(selector => document.querySelector(selector).getBoundingClientRect().top);
+    const visibleHeight = Math.max(0, Math.min(plan.bottom, main.bottom, innerHeight) - Math.max(plan.top, main.top, 0));
+    return { headingTop: heading.top, headingBottom: heading.bottom, hallTop: firstHall.top, hallBottom: firstHall.bottom, mainTop: main.top, bottom: Math.min(innerHeight, main.bottom), viewportShare: visibleHeight / innerHeight, controls };
+  });
+  assert(mobile.viewportShare >= .5, `The hall plan must fill at least 50% of the first phone viewport: ${JSON.stringify(mobile)}`);
+  assert(mobile.headingTop >= mobile.mainTop && mobile.headingBottom <= mobile.bottom && mobile.hallTop > mobile.headingBottom && mobile.hallBottom <= mobile.bottom, `Find's heading and first hall must fit at 390 x 844: ${JSON.stringify(mobile)}`);
+  assert(Math.max(...mobile.controls) - Math.min(...mobile.controls) <= 1, `Ask, Views and Marketplace share one phone row: ${JSON.stringify(mobile.controls)}`);
+  const filters = page.locator('[data-action="toggle-filters"]');
+  assert.equal(await filters.getAttribute("aria-expanded"), "false");
+  for (const selector of [".summary-line", "#exhibitor-select", ".filter-chips", ".save-view-tools"]) {
+    assert(await page.locator(selector).isHidden(), `${selector} folds into the phone Filters disclosure.`);
+  }
+  await filters.press("Enter");
+  assert.equal(await filters.getAttribute("aria-expanded"), "true");
+  assert.equal(await filters.getAttribute("aria-controls"), "find-filter-controls");
+  for (const selector of [".summary-line", "#exhibitor-select", ".filter-chips", ".save-view-tools"]) {
+    assert(await page.locator(`#find-filter-controls ${selector}`).isVisible(), `${selector} stays available inside Filters.`);
+  }
+  await page.locator("#exhibitor-select").selectOption("domain");
+  assert.equal(await page.locator("[data-row]").count(), 46, "The disclosed owner picker still filters the directory.");
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await filters.press("Enter");
+  assert.equal(await filters.getAttribute("aria-expanded"), "false");
+  assert(await page.locator(".guide-note").isHidden(), "Find's guide banner is hidden on phones.");
+  assert.equal(await page.locator(".topbar .region").count(), 0, "Phone region and refresh move into the menu.");
+  await page.locator("#menu-button").click();
+  assert(await page.locator(".rail-links #registry-refresh").isVisible());
+  await page.locator("#menu-button").click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator(".topbar .region").waitFor({ state: "attached" });
+  assert.equal(await page.locator(".topbar .region").count(), 1, "Desktop restores the original region/refresh node.");
+  assert.equal(await page.locator(".topbar .region").evaluate(el => getComputedStyle(el).paddingLeft), "16px");
+  assert(await page.locator("#exhibitor-select").isVisible(), "Desktop controls stay visible when the phone disclosure is closed.");
+  console.log(`PASS: Find viewport: ${(desktop.planShare * 100).toFixed(1)}% of the hall plan, ${(desktop.viewportShare * 100).toFixed(1)}% of desktop height; ${(mobile.viewportShare * 100).toFixed(1)}% of phone height, first hall ends at ${mobile.hallBottom.toFixed(1)}px.`);
+}
+
+async function captureColdFind(file, errors, external) {
+  // Hash navigation preserves a product selection; Find captures need a new context.
+  const browser = await playwright.chromium.launch({ executablePath, headless: true, args: flags });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    page.on("request", request => { if (/^https?:/.test(request.url())) external.push(request.url()); });
+    await page.goto(`${file}#/find`);
+    await page.locator("[data-row]").first().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const noLitRings = async label => {
+      const rings = await page.evaluate(() => [...document.querySelectorAll("body *")]
+        .filter(el => getComputedStyle(el).boxShadow.includes("rgb(255, 225, 77)"))
+        .map(el => ({ classes: el.getAttribute("class"), aisle: el.closest("[data-aisle]")?.dataset.aisle })));
+      assert.deepEqual(rings, [], `${label}: no element may have the lit ring without a selection or match.`);
+      assert.equal(await page.locator('.aisle[aria-pressed="true"], .directory-row.is-selected, .aisle-strip.is-lit').count(), 0, label);
+    };
+    await noLitRings("Cold Find in a fresh browser context");
+    await page.screenshot({ path: path.join(artifactDir, "desktop.png"), fullPage: true });
+    await page.screenshot({ path: path.join(artifactDir, "desktop-viewport.png") });
+    await page.locator('[data-aisle="C1·00"]').hover();
+    await noLitRings("Hovering C1 · 00");
+    await page.keyboard.press("Tab");
+    await page.locator('[data-aisle="C1·00"]').focus();
+    await noLitRings("Focusing C1 · 00");
+    await page.locator('[data-row="policy_master"]').focus();
+    await noLitRings("Focusing a directory row");
+    await page.reload();
+    await page.locator("[data-row]").first().waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: path.join(artifactDir, "mobile.png"), fullPage: true });
+    await page.screenshot({ path: path.join(artifactDir, "mobile-viewport.png") });
+  } finally { await context.close(); await browser.close(); }
+}
+
+async function checkAisleRingClearance(page, label) {
+  const gaps = await page.locator('.aisle-strip.is-lit, .aisle[aria-pressed="true"] .aisle-strip').evaluateAll(strips => strips.map(strip => {
+    const aisle = strip.closest(".aisle"), style = getComputedStyle(strip);
+    const spreads = [...style.boxShadow.matchAll(/0px 0px 0px ([\d.]+)px/g)].map(([, value]) => Number(value));
+    const reach = Math.max(...spreads, style.outlineStyle === "none" ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
+    const box = strip.getBoundingClientRect();
+    const labelBottom = Math.max(...[...aisle.querySelectorAll(".aisle-number, .aisle-name, .aisle-count")].map(el => el.getBoundingClientRect().bottom));
+    const next = aisle.nextElementSibling;
+    return { aisle: aisle.dataset.aisle, labelGap: box.top - reach - labelBottom, nextGap: next?.matches(".aisle") ? next.getBoundingClientRect().top - box.bottom - reach : null };
+  }));
+  assert(gaps.length, `${label}: measure a selected or lit aisle.`);
+  assert(gaps.every(gap => gap.labelGap >= 2 && (gap.nextGap === null || gap.nextGap >= 2)), `${label}: rings must clear labels and neighbouring aisles by 2px: ${JSON.stringify(gaps)}`);
+  console.log(`PASS: ${label}: minimum ring clearance ${Math.min(...gaps.flatMap(gap => [gap.labelGap, ...(gap.nextGap === null ? [] : [gap.nextGap])])).toFixed(1)}px.`);
+}
+
+async function checkStandHeaderMetadata(page) {
+  const metadata = await page.locator(".acrylic-header .product-subtitle, .acrylic-header p").evaluateAll(els => els.map(el => {
+    const probe = document.createElement("span");
+    el.append(probe);
+    probe.style.color = "var(--secondary)";
+    const secondary = getComputedStyle(probe).color;
+    probe.style.color = "var(--hall-ink)";
+    const hallInk = getComputedStyle(probe).color;
+    probe.remove();
+    return { text: el.textContent.trim(), color: getComputedStyle(el).color, secondary, hallInk };
+  }));
+  assert(metadata.length, "A stand header must have metadata to check.");
+  assert(metadata.every(meta => meta.color === meta.secondary && meta.color !== meta.hallInk), `Stand header metadata must use secondary ink: ${JSON.stringify(metadata)}`);
+}
+
+async function checkTowerDoubleRing(page, selector, keyline = "plate") {
+  const rings = await page.locator(selector).evaluateAll(els => els.map(el => {
+    const style = getComputedStyle(el);
+    return { shadow: style.boxShadow, outline: style.outlineColor, offset: style.outlineOffset, top: style.borderTopColor, bottom: style.borderBottomColor, left: style.borderLeftColor, right: style.borderRightColor };
+  }));
+  assert(rings.length, `Missing selected tower ${keyline}: ${selector}`);
+  for (const ring of rings) {
+    if (keyline === "row head") {
+      assert(ring.shadow.includes("rgb(255, 255, 255) 0px 0px 0px 4px inset") && ring.outline === "rgb(255, 225, 77)" && ring.offset === "-2px", `Selected tower row head needs white inside yellow: ${JSON.stringify(ring)}`);
+    } else if (keyline === "row") {
+      assert(ring.top === "rgb(255, 225, 77)" && ring.bottom === ring.top && ring.shadow.includes("rgb(255, 255, 255) 0px 2px 0px 0px inset") && ring.shadow.includes("rgb(255, 255, 255) 0px -2px 0px 0px inset"), `Selected tower row keylines need white inside yellow: ${JSON.stringify(ring)}`);
+    } else if (keyline === "column") {
+      assert(ring.left === "rgb(255, 225, 77)" && ring.right === ring.left && ring.shadow.includes("rgb(255, 255, 255) 1px 0px 0px 0px inset") && ring.shadow.includes("rgb(255, 255, 255) -1px 0px 0px 0px inset"), `Selected tower column keylines need white inside yellow: ${JSON.stringify(ring)}`);
+    } else if (keyline === "row end") {
+      assert(ring.shadow.includes("rgb(255, 225, 77) -2px 0px 0px 0px inset") && ring.shadow.includes("rgb(255, 255, 255) -4px 0px 0px 0px inset"), `Selected tower row must close its double ring: ${JSON.stringify(ring)}`);
+    } else if (keyline === "column end") {
+      assert(ring.bottom === "rgb(255, 225, 77)" && ring.shadow.includes("rgb(255, 255, 255) 0px -2px 0px 0px inset"), `Selected tower column must close its double ring: ${JSON.stringify(ring)}`);
+    } else {
+      assert(ring.shadow.includes("rgb(255, 255, 255) 0px 0px 0px 2px") && ring.shadow.includes("rgb(255, 225, 77) 0px 0px 0px 4px"), `Selected tower plates need the white/yellow double ring: ${JSON.stringify(ring)}`);
+    }
+  }
+}
+
+async function checkAcrylicPlates(page, selector, hallEdge = false) {
+  const plates = await page.locator(selector).evaluateAll(els => els.map(el => {
+    const cs = getComputedStyle(el);
+    return { background: cs.backgroundColor, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, edge: cs.borderTopWidth };
+  }));
+  assert(plates.length, `Missing plates: ${selector}`);
+  for (const plate of plates) {
+    assert(!["rgb(255, 255, 255)", "rgba(0, 0, 0, 0)"].includes(plate.background), `${selector} needs its acrylic plate: ${JSON.stringify(plate)}`);
+    assert.equal(plate.radius, "12px", selector);
+    assert(plate.shadow.includes("0px 1px 2px") && plate.shadow.includes("0px 8px 24px"), `${selector} uses the shared lift: ${plate.shadow}`);
+    if (hallEdge) assert.equal(plate.edge, "3px", selector);
+  }
+}
+
+async function checkCertificationStamps(page, allTiers = false) {
+  const stamps = await page.locator(".certification").evaluateAll(els => els.map(el => {
+    const cs = getComputedStyle(el);
+    return { tier: [...el.classList].find(c => c.startsWith("certification--"))?.replace("certification--", ""), word: el.textContent.trim().toLowerCase(), border: cs.borderTopStyle, width: cs.borderTopWidth, background: cs.backgroundColor, color: cs.color };
+  }));
+  assert(stamps.length, "Certification must render a stamp.");
+  for (const stamp of stamps) {
+    assert(["gold", "silver", "bronze", "none"].includes(stamp.tier), `Missing tier stamp: ${JSON.stringify(stamp)}`);
+    assert.equal(stamp.word, stamp.tier === "none" ? "uncertified" : stamp.tier);
+    assert.equal(stamp.border, { gold: "solid", silver: "double", bronze: "solid", none: "dashed" }[stamp.tier]);
+    assert.equal(stamp.width, stamp.tier === "silver" ? "3px" : "1px");
+    assert.equal(stamp.background, stamp.tier === "gold" ? "rgb(12, 58, 70)" : "rgb(255, 255, 255)");
+    assert.equal(stamp.color, stamp.tier === "gold" ? "rgb(255, 255, 255)" : "rgb(12, 58, 70)");
+  }
+  if (allTiers) assert.deepEqual([...new Set(stamps.map(s => s.tier))].sort(), ["bronze", "gold", "none", "silver"]);
 }
 
 async function checkAcrylicPalette(page) {
@@ -1578,6 +1813,9 @@ async function checkTask15Features(browser, page, visit, noOverflow, fileUrl, er
     assert(buDetail.includes(piece), `BU detail panel missing ${piece}`);
   }
   await checkGroupContrast(page, "BU selected");
+  await checkTowerDoubleRing(page, 'tr.is-row-selected .tower-row-btn', "row head");
+  await checkTowerDoubleRing(page, 'tr.is-row-selected > :is(th, td)', "row");
+  await checkTowerDoubleRing(page, 'tr.is-row-selected > td:last-child', "row end");
   await page.screenshot({ path: path.join(artifactDir, "group-tower-selected.png") });
 
   // Inspect a tile from the detail panel -> lists products as links + Open in the directory
@@ -1586,7 +1824,10 @@ async function checkTask15Features(browser, page, visit, noOverflow, fileUrl, er
   const tileDetail = await page.locator("#tower-detail").innerText();
   assert(tileDetail.includes(`${c1Name} · BU D`) && tileDetail.includes("Open in the directory"));
   assert(await page.locator('#tower-detail a[href^="#/product/"]').count() === 5, "Tile detail lists its 5 product links.");
+  await checkCertificationStamps(page);
+  await checkTowerDoubleRing(page, '.tower-tile.is-selected');
   await checkGroupContrast(page, "tile selected");
+  await page.screenshot({ path: path.join(artifactDir, "group-tower-tile-selected.png") });
 
   // Select a hall column head
   await page.locator('#group-matrix [data-tower-hall="C1"]').click();
@@ -1597,6 +1838,10 @@ async function checkTask15Features(browser, page, visit, noOverflow, fileUrl, er
     assert(hallDetail.includes(piece), `Hall detail panel missing ${piece}`);
   }
   await checkGroupContrast(page, "hall selected");
+  await checkTowerDoubleRing(page, '.tower-col-btn.is-selected');
+  await checkTowerDoubleRing(page, '.tower-cell.is-col-selected, .tower-vbar-cell.is-col-selected', "column");
+  await checkTowerDoubleRing(page, '.tower-vbar-cell.is-col-selected', "column end");
+  await page.screenshot({ path: path.join(artifactDir, "group-tower-column-selected.png") });
   await page.locator('[data-action="tower-clear-selection"]').click();
   assert((await page.locator("#tower-detail").innerText()).includes("Group overview"));
 
@@ -1772,6 +2017,8 @@ async function checkTask14Features(page, visit, panel, noOverflow) {
   await page.setViewportSize({ width: 1440, height: 1120 });
   await consumersSection.scrollIntoViewIfNeeded();
   await noOverflow("Use tab consumers");
+  await checkCertificationStamps(page);
+  assert(await page.locator(".consumers-table tbody th").evaluateAll(els => els.every(el => getComputedStyle(el).backgroundColor === "rgb(255, 255, 255)")), "Consumer names use neutral plates.");
   await page.screenshot({ path: path.join(artifactDir, "consumers.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -1991,6 +2238,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert.deepEqual(metrics.outOfBounds, [], `${filename} has text outside 1600x900 canvas: ${JSON.stringify(metrics.outOfBounds)}`);
     assert.deepEqual(metrics.tooSmall, [], `${filename} has text smaller than 17px: ${JSON.stringify(metrics.tooSmall)}`);
     assert.deepEqual(metrics.overlaps, [], `${filename} has overlapping text elements: ${JSON.stringify(metrics.overlaps)}`);
+    if (filename !== "vision.html") await checkCertificationStamps(page);
     await extraChecks(page, metrics);
     if (filename === "vision.html") {
       await page.screenshot({ path: path.join(artifactDir, "readme-vision.png") });
@@ -2018,7 +2266,6 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
       static now() { return fixed; }
     };
     let seed = 12345;
-    try { seed += (localStorage.getItem("mkt.requests") || "").length; } catch {}
     Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
   });
   page.on("pageerror", error => errors.push(error.message));
@@ -2037,8 +2284,17 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert(size.mainScroll <= size.mainWidth, `${label}: main content overflows (${size.mainScroll} > ${size.mainWidth}).`);
     const standCodes = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("[aria-label], [title]")].flatMap(el => [el.getAttribute("aria-label") || "", el.getAttribute("title") || ""])].join("\n").match(/[A-E][1-4]-\d\d-\d\d/g) || []);
     assert.deepEqual(standCodes, [], `${label}: rendered stand codes must use middle dots.`);
+    const misplacedHalls = await page.locator('[class*="family-"]').evaluateAll(els => els
+      .filter(el => [...el.classList].some(name => /^family-[A-E]$/.test(name)))
+      // Product headers/nodes are stands; plan/tower aggregates are hall signs.
+      .filter(el => !el.matches(".stand-code, .hall-row, .product-heading, .page-heading:has(.stand-code), .graph-node:has(.stand-code), .architecture-node:has(.stand-code), .tower-tile, .tower-family-head, .tower-family-chip, .tower-col-btn, .tower-vbar-cell, .tower-family-bars > li"))
+      .map(el => ({ tag: el.tagName, classes: el.className, text: el.textContent.trim().slice(0, 80) })));
+    assert.deepEqual(misplacedHalls, [], `${label}: hall-tint classes belong only to stands, hall signs and stand codes.`);
   };
   try {
+    await captureColdFind(file, errors, external);
+    await checkFindViewport(page, visit);
+    await checkAgentFeatures(page, visit, noOverflow);
     await checkTask19Features(page, visit, panel, noOverflow);
     await checkTask17Features(page, visit, noOverflow);
     await visit("requests");
@@ -2062,8 +2318,6 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
 
     const footerClearance = await page.evaluate(() => document.querySelector("#main").getBoundingClientRect().bottom <= document.querySelector(".sample-footer").getBoundingClientRect().top + 1);
     assert(footerClearance, "The persistent footer must have its own space, outside scrolling content.");
-    await page.screenshot({ path: path.join(artifactDir, "desktop.png"), fullPage: true });
-    await page.screenshot({ path: path.join(artifactDir, "desktop-viewport.png") });
     await page.setViewportSize({ width: 1024, height: 768 });
     assert(await page.getByText("Registry refreshed 10:42 · 13 repositories", {exact: true}).isVisible());
     assert.equal(await page.locator(".rail").evaluate(el => el.getBoundingClientRect().width), 64);
@@ -2082,6 +2336,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert.equal(await page.locator("#page-count").innerText(), "Showing 1 to 50 of 83");
     await page.getByRole("button", { name: "Show 50 more", exact: true }).click();
     assert.equal(await page.locator("[data-row]").count(), 83);
+    await checkCertificationStamps(page, true);
     assert.equal(await page.locator("#page-count").innerText(), "Showing 1 to 83 of 83");
     assert.equal(await page.getByRole("button", { name: "Show 50 more", exact: true }).count(), 0);
     await page.locator("#global-search").fill("xyz-nothing-matches");
@@ -2101,6 +2356,10 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await page.locator("#exhibitor-select").selectOption("domain");
     assert(await stripBeforeFilter.evaluate(el => el === document.querySelector('[data-aisle="C1·03"] .aisle-strip')), "Filtering relights existing strips in place.");
     assert.equal(await page.locator(".aisle-strip.is-lit").count(), 10);
+    await checkAisleRingClearance(page, "Lit domain aisles at 1440px");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkAisleRingClearance(page, "Lit domain aisles at 390px");
+    await page.setViewportSize({ width: 1440, height: 900 });
     assert.equal(await page.locator('.aisle:not([data-aisle-number="0"]) .aisle-strip.is-lit').count(), 0);
     assert.equal(await page.locator("[data-row]").count(), 46);
     assert.equal(await page.locator(".aisle-count").filter({ hasText: /^\d+ of \d+$/ }).count(), 40);
@@ -2142,8 +2401,36 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert.equal(await page.locator(".directory-selection").count(), 0);
     assert.equal(await page.locator("[data-row]").count(), 50);
     await page.locator('[data-row="policy_master"]').press("Space");
+    const selectedRow = page.locator('.directory-row.is-selected');
+    assert.equal(await selectedRow.count(), 1, "Capture exactly one selected directory row.");
+    const selectedRowRing = await selectedRow.evaluate(el => getComputedStyle(el).boxShadow);
+    assert(!selectedRowRing.includes("inset") && selectedRowRing.includes("rgb(255, 255, 255) 0px 0px 0px 2px") && selectedRowRing.includes("rgb(255, 225, 77) 0px 0px 0px 4px"), `Selected rows need full white/yellow rings: ${selectedRowRing}`);
+    const sideBars = await selectedRow.evaluate(el => {
+      const cs = getComputedStyle(el);
+      return {
+        left: cs.borderLeftWidth, right: cs.borderRightWidth,
+        pseudo: ["::before", "::after"].map(pseudo => {
+          const style = getComputedStyle(el, pseudo);
+          return style.display === "none" || ["none", "normal"].includes(style.content);
+        })
+      };
+    });
+    assert.equal(sideBars.left, sideBars.right, "Selection cannot add a one-sided border.");
+    assert(sideBars.pseudo.every(Boolean), `Selection cannot add a pseudo-element side bar: ${JSON.stringify(sideBars)}`);
+    await page.locator(".directory-row.is-selected").scrollIntoViewIfNeeded();
+    await page.locator("#main").evaluate(el => { el.scrollTop = 0; });
+    const selectionInView = await selectedRow.evaluate(el => {
+      const row = el.getBoundingClientRect(), main = document.querySelector("#main").getBoundingClientRect();
+      return row.top >= main.top && row.bottom <= main.bottom && document.querySelector("main h1").getBoundingClientRect().top >= main.top;
+    });
+    assert(selectionInView, "The selected-row capture includes the full row and Find heading.");
+    await page.screenshot({ path: path.join(artifactDir, "directory-selected.png") });
     const policyAisle = await page.evaluate(() => { const p = window.MKT_DATA.products.find(p => p.spec.id === "policy_master"); return `${p.spec.domain}·${String(p.registry.aisle).padStart(2, "0")}`; });
     assert.equal(await page.locator(`[data-aisle="${policyAisle}"]`).getAttribute("aria-pressed"), "true");
+    await checkAisleRingClearance(page, "Directory selection at 1440px");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkAisleRingClearance(page, "Directory selection at 390px");
+    await page.setViewportSize({ width: 1440, height: 900 });
     await selectScope("BU-A");
     assert.equal(await page.locator("#page-count").innerText(), "Showing 1 to 50 of 170");
     assert(await stripBeforeFilter.evaluate(el => el === document.querySelector('[data-aisle="C1·03"] .aisle-strip')), "Scope changes keep the same aisle strips in place.");
@@ -2204,7 +2491,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert(await page.locator("[data-row]").count() > 0);
     await visit("about");
     assert(await page.getByRole("heading", { name: "What is invented" }).isVisible());
-    assert((await page.locator(".prose").innerText()).includes("with a row filter on browse groups (ABAC once approved)."));
+    assert((await page.locator(".prose").innerText()).includes("with a row filter on browse groups (ABAC where enabled)."));
     const hidden = await page.evaluate(() => window.MKT_DATA.products.find(p => p.registry.publication === "local" && !["BU-A", "BU-C"].includes(p.spec.tenant)).spec.id);
     await visit(`product/${hidden}`);
     assert(await page.getByRole("heading", { name: "Product unavailable" }).isVisible());
@@ -2252,6 +2539,10 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert((await page.locator(".product-visibility").innerText()).includes("Everyone in the group"));
     assert.equal(await page.locator('[data-buy-box="reader"]').innerText(), "Open in Catalog Explorer");
     assert((await page.locator(".health-line strong").first().evaluate(el => getComputedStyle(el).fontVariantNumeric)).includes("tabular-nums"));
+    await checkCertificationStamps(page);
+    await checkAcrylicPlates(page, ".product-heading", true);
+    await checkStandHeaderMetadata(page);
+    await page.locator("#main").evaluate(el => { el.scrollTop = 0; });
     await page.screenshot({ path: path.join(artifactDir, "product.png"), fullPage: true });
     await page.getByRole("button", { name: /^Propose a change(?: as a consumer)?$/ }).click();
     const description = "A revised notification identifier description for the proposed contract.";
@@ -2344,6 +2635,8 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert(graphCheck.nonBlastWidths.length > 0 && graphCheck.nonBlastWidths.every(w => w === "1px"), `Non-blast edges must be 1px: ${JSON.stringify(graphCheck.nonBlastWidths)}`);
     assert(graphCheck.rootOutsideBlast.every(e => e.found && e.width === "1px" && !e.highlight), `Non-blast downstream edges from root must be 1px: ${JSON.stringify(graphCheck.rootOutsideBlast)}`);
     assert(graphCheck.paintOrder && graphCheck.opaqueNodes, "SVG edge layer must paint beneath opaque node boxes.");
+    await checkAcrylicPlates(page, ".page-heading", true);
+    await checkStandHeaderMetadata(page);
     await page.screenshot({ path: path.join(artifactDir, "graph.png"), fullPage: true });
 
     const graphCountBefore = await page.locator(".graph-node").count();
@@ -2398,6 +2691,8 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert.equal(layout.railHeight, 64);
     assert(layout.directoryTop > layout.planBottom);
     assert(layout.planScroll);
+    assert(await page.locator("#exhibitor-select").isHidden());
+    await page.locator('[data-action="toggle-filters"]').click();
     const exhibitorCheck = await page.evaluate(() => {
       const select = document.querySelector("#exhibitor-select");
       const style = getComputedStyle(select);
@@ -2428,8 +2723,8 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert(exhibitorCheck.scrollWidth <= exhibitorCheck.clientWidth, `Exhibitor select overflows: ${JSON.stringify(exhibitorCheck)}`);
     assert(exhibitorCheck.renderedWidth >= exhibitorCheck.selectedNeeded - 1, `Exhibitor select text clipped: ${JSON.stringify(exhibitorCheck)}`);
     assert(exhibitorCheck.renderedWidth >= exhibitorCheck.longestNeeded - 1, `Longest exhibitor option clipped: ${JSON.stringify(exhibitorCheck)}`);
-    await page.screenshot({ path: path.join(artifactDir, "mobile.png"), fullPage: true });
-    await page.screenshot({ path: path.join(artifactDir, "mobile-viewport.png") });
+    await page.screenshot({ path: path.join(artifactDir, "mobile-filters.png") });
+    await page.locator('[data-action="toggle-filters"]').click();
     await page.locator("#menu-button").click();
     assert.equal(await page.locator("#menu-button").getAttribute("aria-expanded"), "true");
     await page.keyboard.press("Escape");
@@ -2473,10 +2768,10 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await page.goto(pathToFileURL(path.join(root, "prototype", "architecture.html")).href);
     await page.evaluate(() => document.fonts.ready);
     await noOverflow("Architecture");
-    assert((await page.locator("main").innerText()).includes("A row filter on browse groups (ABAC once approved)."));
+    assert((await page.locator("main").innerText()).includes("A row filter on browse groups (ABAC where enabled)."));
     assert(await page.getByRole("heading", { name: "Group repository + one per BU", exact: true }).isVisible());
     const registryNode = page.locator(".architecture-node").filter({ has: page.getByRole("heading", { name: "group_registry", exact: true }) });
-    for (const input of ["Release-job push", "nightly pull from Git", "Information schema", "system tables", "quality results", "The access management system (open)"]) {
+    for (const input of ["Release-job push", "nightly pull from Git", "Information schema", "system tables", "quality results", "access-request times (optional)"]) {
       assert((await registryNode.innerText()).toLowerCase().includes(input.toLowerCase()), `Registry inputs missing ${input}`);
     }
     assert.deepEqual(await page.locator(".architecture-node").evaluateAll(nodes => nodes.filter(node => node.scrollHeight > node.clientHeight + 1).map(node => node.innerText)), [], "Architecture node content must fit its box.");
@@ -2702,9 +2997,13 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     }
     const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
     fs.writeFileSync(path.join(root, "MANIFEST.json"), JSON.stringify(canonical(build), null, 2) + "\n");
+    console.log("PASS: Task A1: four per-port agent summaries, nine read tool names, /mcp endpoint, JSON parity, keyboard disclosure and JSON scrolling, and phone layouts without overflow.");
+    console.log("PASS: Task 23: aisle ring clearance at 1440px and 390px, secondary ink on product/Graph/Parts header metadata, and white/yellow double rings on selected tower tiles, rows and columns with AA contrast.");
+    console.log("PASS: Task 22: hall-tint role checks, fresh-context Find captures with zero lit rings on cold load/hover/focus, one selected directory row with full rings and no side bar, and phone Filters disclosure with at least 50% hall-plan share.");
+    console.log("PASS: Task 20: acrylic plates, shared Gold/Silver/Bronze/Uncertified stamps across app and README art, full selected-row rings, desktop and phone viewport bounds, ruled table heads, compact mobile toolbar and menu refresh, and custom Parts chevrons. Capture: directory-selected.png.");
     console.log("PASS: Task 19: ODCS 3.2.0, owner output-port drafts with repository files and stand codes, product Form/YAML edits, checklist gates, autosave, consumer-only proposals and phone layouts. New captures: add-port.png, edit-product.png.");
     console.log("PASS: Acrylic Stands: shared palette, AA text and hall-code chips, white/yellow selection rings with a contrasting petrol perimeter, all 15 tower tile count pairs, and night text selection.");
-    console.log("PASS: Group control tower (night set, departure board, 20-hall x BU grid, marginal histograms, detail panel BU/hall/tile inspection, region/family-dim/search/hide-empty filters, 160ms brightness transition, 70-BU scroll & sticky header with zero overflow at 1440px, 390px mobile scroll with sticky first column, computed WCAG AA contrast); Two personas (Product owner BU A / Group Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, group data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/group data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
+    console.log("PASS: Group control tower (night set, departure board, 10-hall x BU grid, marginal histograms, detail panel BU/hall/tile inspection, region/family-dim/search/hide-empty filters, 160ms brightness transition, 70-BU scroll & sticky header with zero overflow at 1440px, 390px mobile scroll with sticky first column, computed WCAG AA contrast); Two personas (Product owner BU A / Group Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, group data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/group data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
     console.log("PASS: Consuming services (Task 14: Consumers table on Use tab, Register a service YAML/checklist/PR draft, Request panel A registered service, breaking-change consumer impact list, My products consumer counts + 30-day review in Needs you, Governance unregistered SP & disallowed outbound analyses, graph service nodes + outside-group edges, Guide Consumers bullet, Open reserves view & input-ports/S3 fixes); Two personas (Product owner BU A / Group Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, group data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/group data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
     console.log(`Screenshots: ${path.relative(root, artifactDir)}`);
   } catch (error) {

@@ -2,6 +2,104 @@
 (() => {
   "use strict";
   const data = window.MKT_DATA;
+  // Keep this pure projection in step with build_context_pack in app/app.py.
+  function buildContextPack(data, productId, portId) {
+    const copy = value => JSON.parse(JSON.stringify(value));
+    const product = data.products.find(p => p.spec.id === productId);
+    if (!product) throw Error("Unknown product");
+    const {spec, registry} = product;
+    const port = (spec.outputPorts || []).find(p => p.id === portId);
+    if (!port) throw Error("Unknown output port");
+    const contract = data.contracts[port.contractId];
+    if (!contract) throw Error("Unknown port contract");
+    const doc = contract.doc, results = contract.registry || {};
+    const extensions = record => Object.fromEntries((record.customProperties || []).filter(p => p.vendor === "data-marketplace").map(p => [p.property, p.value]));
+    const props = extensions(port), server = (doc.servers || [])[0] || {};
+    const kind = props.portKind || {tables: "table", views: "view", metricViews: "metric_view", files: "volume", models: "model", functions: "function", vectorIndexes: "vector_index", mcpServices: "mcp_service", shares: "share", topics: "topic"}[port.type] || port.type || null;
+    const platform = props.platform || registry.platform || server.type || "databricks";
+    const firstSchema = (doc.schema || [])[0] || {};
+    const location = props.location || props.securable || server.location || [server.catalog || server.database || server.project, server.schema || server.dataset, firstSchema.physicalName || firstSchema.name].filter(Boolean).join(".");
+    const mode = props.requestMode || results.request_mode || "request";
+    const replacements = {"catalog.schema.object": location, location, dataProductId: productId, product: productId, outputPortId: portId, port: portId, platform, dataContractId: doc.id ?? port.contractId};
+    const destination = (props.requestUrl || "").replace(/\{([^{}]+)\}/g, (match, key) => key in replacements ? encodeURIComponent(String(replacements[key])) : match);
+    const access = {
+      request_mode: mode,
+      destination: ["hidden", "disabled"].includes(mode) ? null : destination || (mode === "request" ? "Access management system" : null),
+      ask_for: {product_id: productId, port_id: portId, contract_id: doc.id ?? null, contract_version: doc.version ?? null, location, provide: ["requesting principal", "intended purpose"]},
+      note: props.requestNote || ""
+    };
+    const fields = ["name", "businessName", "logicalType", "semanticType", "description", "classification", "required", "primaryKey", "synonyms"];
+    const column = prop => ({...Object.fromEntries(fields.filter(key => key in prop).map(key => [key, copy(prop[key])])), ...("properties" in prop ? {properties: prop.properties.map(column)} : {})});
+    const schema = (doc.schema || []).map(s => ({...Object.fromEntries(["name", "businessName", "description"].filter(key => key in s).map(key => [key, copy(s[key])])), properties: (s.properties || []).map(column)}));
+    const relationships = [], definitions = [], rules = [], entityContext = [];
+    function collect(record, path, field = null) {
+      relationships.push(...(record.relationships || []).map(r => ({path, ...copy(r)})));
+      definitions.push(...(record.authoritativeDefinitions || []).map(d => ({path, ...copy(d)})));
+      if ("context" in record && !["product", "port", "contract"].includes(path)) entityContext.push({path, context: copy(record.context)});
+      for (const rule of record.quality || []) {
+        let result = (results.quality_results || {})[rule.id] ?? (results.quality_results || {})[rule.dimension] ?? "unknown";
+        if (field) result = {pass: "passed", fail: "failed"}[(results.property_results || {})[field]] || "unknown";
+        rules.push({path, rule: copy(rule), result: copy(result)});
+      }
+      (record.properties || []).forEach((child, index) => collect(child, `${path}/properties/${index}`, child.name));
+    }
+    collect(spec, "product"); collect(port, "port"); collect(doc, "contract");
+    (doc.schema || []).forEach((item, index) => collect(item, `schema/${index}`));
+    const context = Object.fromEntries([["product", spec], ["port", port], ["contract", doc]].filter(([, record]) => "context" in record).map(([key, record]) => [key, copy(record.context)]));
+    if (entityContext.length) context.entities = entityContext;
+    const description = spec.description || {}, team = spec.team || {};
+    const source = row => Object.fromEntries(["repository", "path", "commit"].map(key => [key, row[key] ?? null]));
+    const pack = {
+      product: {id: productId, name: spec.name ?? null, stand_code: `${spec.domain ?? null}·${String(registry.aisle || 0).padStart(2, "0")}·${String(registry.stand || 0).padStart(2, "0")}`, domain: spec.domain ?? null, business_unit: spec.tenant ?? null, owner: team.name ?? null, steward: (team.members || []).filter(m => m.role === "steward").map(m => m.username || m.name || null), certification: registry.certification ?? "none", status: spec.status ?? null},
+      port: {id: portId, name: port.name ?? null, kind, platform, location},
+      purpose: description.purpose ?? "", usage: description.usage ?? "", limitations: description.limitations ?? "", schema,
+      relationships, authoritativeDefinitions: definitions,
+      quality: {rules, latest: copy(results.ci || {}), dimensions: copy(results.quality_results || {}), columns: copy(results.property_results || {})},
+      sla: {properties: copy(doc.slaProperties || []), state: registry.health?.sla ?? "unknown"},
+      terms_of_use: copy(doc.description || {}), ...(Object.keys(context).length ? {context} : {}), access, sample_query: null,
+      sources: {spec: source(registry.source || {}), contract: source(results.source || {})}
+    };
+    let documentedQuery = doc.sampleQuery || (doc.customProperties || []).find(p => p.property === "sampleQuery")?.value;
+    if (!documentedQuery && doc.context && typeof doc.context === "object") documentedQuery = (doc.context.verifiedStatements || []).flatMap(s => s.customProperties || []).find(p => ["sql", "sampleQuery"].includes(p.property))?.value;
+    function query() {
+      if (documentedQuery) return documentedQuery;
+      if (!["table", "view", "metric_view"].includes(kind) || !location) return null;
+      const columns = schema[0]?.properties || [];
+      if (!columns.length) return null;
+      const mark = ["snowflake", "postgres"].includes(platform) ? '"' : "`";
+      const identifier = value => platform === "sqlserver" ? "[" + value.replaceAll("]", "]]") + "]" : mark + value.split(mark).join(mark + mark) + mark;
+      const target = platform === "bigquery" ? identifier(location) : location.split(".").map(identifier).join(".");
+      const names = columns.map(p => kind === "metric_view" && p.semanticType === "measure" ? `MEASURE(${identifier(p.name)}) AS ${identifier(p.name)}` : identifier(p.name));
+      return (platform === "sqlserver" ? "SELECT TOP 10 " : "SELECT ") + names.join(", ") + " FROM " + target + (kind === "metric_view" && columns.some(p => p.semanticType === "measure") ? " GROUP BY ALL" : "") + (platform === "sqlserver" ? "" : " LIMIT 10");
+    }
+    pack.sample_query = query();
+    const fits = () => new TextEncoder().encode(JSON.stringify(pack)).length <= 16 * 1024;
+    if (fits()) return pack;
+    pack.truncated = {column_descriptions: 0, optional_columns: 0};
+    function columnsIn(items) { return items.flatMap(item => [item, ...columnsIn(item.properties || [])]); }
+    const columns = schema.flatMap(s => columnsIn(s.properties)), shortened = new Set();
+    for (const length of [160, 0]) {
+      columns.forEach((prop, index) => {
+        const text = Array.from(prop.description || "");
+        if (text.length > length) { prop.description = length ? text.slice(0, length).join("") + "…" : ""; shortened.add(index); }
+      });
+      pack.truncated.column_descriptions = shortened.size;
+      if (fits()) return pack;
+    }
+    function dropOptional(items) {
+      for (let index = items.length - 1; index >= 0; index--) {
+        const prop = items[index];
+        if (!columnsIn([prop]).some(p => p.required || p.primaryKey)) {
+          items.splice(index, 1); pack.truncated.optional_columns++; pack.sample_query = query();
+          if (fits()) return true;
+        } else if (dropOptional(prop.properties || [])) return true;
+      }
+      return false;
+    }
+    for (const item of [...schema].reverse()) if (dropOptional(item.properties)) return pack;
+    throw Error("Context pack exceeds 16 KiB; protected metadata cannot be shortened");
+  }
+  window.MKT_CONTEXT_PACK = buildContextPack;
   document.querySelector("#registry-refresh").textContent = `Registry refreshed ${data.meta.refreshed_at} · ${data.repositories.length} repositories`;
   const main = document.querySelector("#main");
   const search = document.querySelector("#global-search");
@@ -451,7 +549,7 @@
   const governanceBu = bu => state.viewRole === "gdo" || data.meta.user.bus.includes(bu);
   const portCode = (p, port) => chip(p, "small", port.suffix);
   const sla = value => `<span class="status ${value}">${{met: "SLA met", at_risk: "SLA at risk", breached: "SLA breached"}[value]}</span>`;
-  const cert = value => `<span class="certification">${value !== "none" ? icon("shield", true) : ""}${value === "none" ? "Uncertified" : esc(value)}</span>`;
+  const cert = value => `<span class="certification certification--${value}">${value !== "none" ? icon("shield", true) : ""}${value === "none" ? "Uncertified" : esc(value)}</span>`;
   const productLink = p => `<a href="#/product/${p.id}">${esc(p.name)}</a>`;
   const personaById = id => personas.find(p => p.id === id) || personas[0];
   const domainOwnerLabel = p => p.team.name === "group_data_office" ? "Group Data Office" : domainOwners[p.domain].name;
@@ -704,20 +802,20 @@
     const nonMemberNotice = state.scope !== "Group" && !data.meta.user.bus.includes(state.scope)
       ? `<p class="scope-notice">You are not a member of ${esc(bus[state.scope].name)}. You see only what ${esc(bus[state.scope].name)} shares with you.</p>` : "";
     const firstRunNotice = !state.guideDismissed
-      ? `<div class="guide-note" role="note"><span>New here? Five short tours show how to run products, find data, change contracts and steer the marketplace.</span><a href="#/guide">Open the guide</a><button type="button" class="text-button" data-action="dismiss-guide-note" aria-label="Dismiss guide note">Dismiss</button></div>` : "";
+      ? `<div class="guide-note" role="note"><span>New here?<span class="sr-only"> Five short tours show how to run products, find data, change contracts and steer the marketplace.</span></span><a href="#/guide">Open the guide</a><button type="button" class="text-button" data-action="dismiss-guide-note" aria-label="Dismiss guide note">Dismiss</button></div>` : "";
     const platformKeys = [...new Set([...platformOrder, ...base.map(p => p.platform)])].filter(key => base.some(p => p.platform === key));
     const platformOptions = platformKeys.map(key => [key, `${platformLabel(key)} (${base.filter(p => p.platform === key).length})`]);
-    const markup = `<div class="page-heading"><div><h1>Find a data product</h1><p>Browse the halls. Explore a stand. Put the data to use.</p></div><span class="quiet">${data.domains.length} halls · ${data.domains.reduce((n, d) => n + d.capabilities.length, 0)} capability aisles</span></div>
-      <div class="find-notices">${nonMemberNotice}${firstRunNotice}</div>
-      <p class="summary-line"><strong>${domainCount} global domain products</strong> · <strong>${registryCount} BU products listed for the registry</strong> · ${certified}% certified · ${global.filter(p => p.health.sla === "breached").length} SLA breaches today${state.scope !== "Group" ? ` · <strong>${base.length - global.length} local products in ${bus[state.scope].name}</strong>` : ""}<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p>
-      <div class="find-filters${state.filtersOpen ? " show-all" : ""}"><label class="exhibitor-filter">Highlight owner <select id="exhibitor-select"><option value="All">All exhibitors · ${base.length} stands</option>${data.bus.map(bu => `<option value="${bu.id}" ${state.exhibitor === bu.id ? "selected" : ""}>${bu.name} · ${base.filter(p => p.tenant === bu.id).length} stands</option>`).join("")}<option value="domain" ${state.exhibitor === "domain" ? "selected" : ""}>Global domain owners · ${domainCount} stands</option></select></label>
-      <button class="filters-toggle" data-action="toggle-filters" aria-expanded="${Boolean(state.filtersOpen)}">${icon("filter", true)}Filters</button><div class="filter-chips">${filterMenu("type", "Type", Object.entries(typeNames))}${filterMenu("kind", "Port kind", [...new Set(Object.values(kinds).map(k => k.group))].map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)]))}${filterMenu("platform", "Platform", platformOptions)}${filterMenu("certification", "Certification", ["gold", "silver", "bronze", "none"].map(v => [v, v === "none" ? "None" : v.charAt(0).toUpperCase() + v.slice(1)]))}${filterMenu("status", "Status", ["active", "deprecated", "draft", "proposed", "retired"].map(v => [v, v.charAt(0).toUpperCase() + v.slice(1)]))}<button class="filter-chip" data-action="watching-filter" aria-pressed="${state.watchingOnly}">${icon("watch", true)}Watching</button><button class="filter-chip" data-action="stars-filter" aria-pressed="${state.starsOnly}">${icon("star", true)}My stars</button>${filtered ? `<button class="text-button" data-action="clear-filters">Clear filters${state.hall ? ` · ${state.hall}` : ""}${state.policy ? ` · ${state.policy}` : ""}</button>` : ""}</div><div class="save-view-tools">${savedViewControls()}</div></div>
+    const markup = `<div class="page-heading find-heading"><h1>Find a data product</h1>${firstRunNotice}<span class="quiet">${data.domains.length} halls · ${data.domains.reduce((n, d) => n + d.capabilities.length, 0)} capability aisles</span></div>
+      <div class="find-notices">${nonMemberNotice}</div>
+      <div class="find-controls${state.filtersOpen ? " show-all" : ""}"><button class="filters-toggle" data-action="toggle-filters" aria-expanded="${Boolean(state.filtersOpen)}" aria-controls="find-filter-controls">${icon("filter", true)}Filters</button><div class="find-filter-controls" id="find-filter-controls"><div class="find-lede"><p>Browse the halls. Explore a stand. Put the data to use.</p><p class="summary-line"><strong>${domainCount} global domain products</strong> · <strong>${registryCount} BU products listed for the registry</strong> · ${certified}% certified · ${global.filter(p => p.health.sla === "breached").length} SLA breaches today${state.scope !== "Group" ? ` · <strong>${base.length - global.length} local products in ${bus[state.scope].name}</strong>` : ""}<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p></div>
+      <div class="find-filters"><label class="exhibitor-filter">Highlight owner <select id="exhibitor-select"><option value="All">All exhibitors · ${base.length} stands</option>${data.bus.map(bu => `<option value="${bu.id}" ${state.exhibitor === bu.id ? "selected" : ""}>${bu.name} · ${base.filter(p => p.tenant === bu.id).length} stands</option>`).join("")}<option value="domain" ${state.exhibitor === "domain" ? "selected" : ""}>Global domain owners · ${domainCount} stands</option></select></label>
+      <div class="filter-chips">${filterMenu("type", "Type", Object.entries(typeNames))}${filterMenu("kind", "Port kind", [...new Set(Object.values(kinds).map(k => k.group))].map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)]))}${filterMenu("platform", "Platform", platformOptions)}${filterMenu("certification", "Certification", ["gold", "silver", "bronze", "none"].map(v => [v, v === "none" ? "None" : v.charAt(0).toUpperCase() + v.slice(1)]))}${filterMenu("status", "Status", ["active", "deprecated", "draft", "proposed", "retired"].map(v => [v, v.charAt(0).toUpperCase() + v.slice(1)]))}<button class="filter-chip" data-action="watching-filter" aria-pressed="${state.watchingOnly}">${icon("watch", true)}Watching</button><button class="filter-chip" data-action="stars-filter" aria-pressed="${state.starsOnly}">${icon("star", true)}My stars</button>${filtered ? `<button class="text-button" data-action="clear-filters">Clear filters${state.hall ? ` · ${state.hall}` : ""}${state.policy ? ` · ${state.policy}` : ""}</button>` : ""}</div><div class="save-view-tools">${savedViewControls()}</div></div></div></div>
       <div class="find-workspace${filtered && found.length <= 10 ? " is-focused-search" : ""}"><section aria-labelledby="plan-title"><div class="workspace-title"><h2 id="plan-title">The hall plan</h2><div class="plan-key"><span><i class="key-stand"></i>Aisle</span><span><i class="key-stand lit"></i>Lit stands · matching share</span></div></div>
       <div class="plan-scroll" tabindex="0" aria-label="Hall plan; arrow keys move between aisles"><div class="hall-plan">${Object.entries(data.meta.families).map(([family, name], index) => `<div class="hall-row family-${family}"><div class="family-label"><strong>${family}</strong><span>${name}</span><span class="family-total" data-family-total="${family}"></span></div><div class="hall-grid">${data.domains.filter(d => d.family === family).map(d => `<section class="hall" aria-label="Hall ${d.hall}: ${esc(d.name)}"><div class="hall-sign">${hallChip(d.hall)}<span class="hall-name">${esc(d.name.replace(/ Management$/, ""))}</span><span class="hall-total" data-hall-total="${d.hall}"></span></div>${capabilities(d).map(capability => `<button class="aisle${capability.aisle === 0 ? " aisle-domain" : ""}" data-aisle="${d.hall}·${String(capability.aisle).padStart(2, "0")}" data-hall="${d.hall}" data-aisle-number="${capability.aisle}" style="--delay:${index * 24}ms" aria-pressed="false" tabindex="-1" aria-describedby="stand-tooltip"><span class="aisle-number">${String(capability.aisle).padStart(2, "0")}</span><span class="aisle-name">${esc(capability.name)}</span><span class="aisle-count"></span><span class="aisle-track"><span class="aisle-strip"><span class="aisle-fill"></span></span></span></button>`).join("")}</section>`).join("")}</div></div>`).join("")}</div></div><p class="plan-help">Strip lengths use a square-root scale within each hall. Select an aisle to filter the directory. Arrow keys move; Enter selects; Esc clears.</p></section>
       <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools"><label class="directory-sort">Sort <select id="directory-sort" aria-label="Sort directory"><option value="hall" ${state.directorySort === "hall" ? "selected" : ""}>Hall order</option><option value="stars" ${state.directorySort === "stars" ? "selected" : ""}>Most starred</option><option value="recent" ${state.directorySort === "recent" ? "selected" : ""}>Recently changed</option></select></label><span class="quiet" id="result-count">${fmt(found.length)} ${found.length === 1 ? "product" : "products"}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="Product directory" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : directoryRows(found.slice(0, state.directoryLimit))}</div><div class="directory-pagination"><span id="page-count">${found.length ? `Showing 1 to ${Math.min(found.length, state.directoryLimit)} of ${fmt(found.length)}` : "Showing 0 of 0"}</span>${found.length > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}</div></div></section></div>`;
     if (existingPlan) {
       const next = document.createElement("div"); next.innerHTML = markup;
-      [".page-heading", ".find-notices", ".summary-line", ".find-filters"].forEach(selector => main.querySelector(selector).replaceWith(next.querySelector(selector)));
+      [".page-heading", ".find-notices", ".find-controls"].forEach(selector => main.querySelector(selector).replaceWith(next.querySelector(selector)));
       main.querySelector(".find-workspace > section:last-child").replaceWith(next.querySelector(".find-workspace > section:last-child"));
     } else main.innerHTML = markup;
     main.querySelector(".find-workspace").classList.toggle("is-focused-search", filtered && found.length <= 10);
@@ -890,9 +988,8 @@
   }
 
   function towerProductMeta(p) {
-    const certLabel = p.certification === "none" ? "Uncertified" : p.certification;
     const slaLabel = {met: "SLA met", at_risk: "SLA at risk", breached: "SLA breached"}[p.health.sla] || p.health.sla;
-    return `${esc(certLabel)} · ${esc(slaLabel)}`;
+    return `${cert(p.certification)} · ${esc(slaLabel)}`;
   }
 
   function renderTowerDetailHtml(td) {
@@ -1313,7 +1410,7 @@
     const externalAction = isExternal(p)
       ? (!isReader(p) ? `<a class="catalog-link" href="${esc(platformOpenUrl(p, p.outputPorts[0]))}" target="_blank" rel="noopener">Open in ${esc(platformLabel(p.platform))} ${icon("external", true)}</a>` : "")
       : (!isReader(p) ? `<a class="catalog-link" href="${workspace(p.tenant)}/explore/data/${p.outputPorts[0].securable.replace(/\./g, "/")}" target="_blank" rel="noopener">Open in Catalog Explorer ${icon("external", true)}</a>` : "");
-    main.innerHTML = `<a class="back-link" href="#/find">${icon("back", true)}Back to the hall plan</a><div class="product-heading">${chip(p, "large")}<div><h1>${esc(p.name)}</h1><div class="product-subtitle"><strong>${p.owner_kind === "domain" ? "Group · global domain product" : bus[p.tenant].name}</strong><span>${esc(domain.name)} › ${esc(capability.name)}</span></div><div class="product-subtitle"><span>${typeNames[p.type]}</span><span>·</span><span>${esc(p.status)}</span><span>·</span><span>${p.publication}</span><span>·</span>${cert(p.certification)}<span>·</span><span>v${p.version}</span></div>${p.status === "deprecated" ? `<p class="deprecation-notice">${icon("alert", true)}Deprecated · Sunset date: ${esc(p.sunset_date)} · Replacement: ${canBrowse(byId[p.replacement_product]) ? productLink(byId[p.replacement_product]) : "Contact the owner"}</p>` : ""}${p.registry_entry ? `<p class="registry-notice">Listed for the registry. Access through ${bus[p.tenant].name}.</p>` : ""}</div><div class="product-watch">${starControl(p)}${watchControl(p)}</div></div>
+    main.innerHTML = `<a class="back-link" href="#/find">${icon("back", true)}Back to the hall plan</a><div class="product-heading acrylic-header family-${domain.family}">${chip(p, "large")}<div><h1>${esc(p.name)}</h1><div class="product-subtitle"><strong>${p.owner_kind === "domain" ? "Group · global domain product" : bus[p.tenant].name}</strong><span>${esc(domain.name)} › ${esc(capability.name)}</span></div><div class="product-subtitle"><span>${typeNames[p.type]}</span><span>·</span><span>${esc(p.status)}</span><span>·</span><span>${p.publication}</span><span>·</span>${cert(p.certification)}<span>·</span><span>v${p.version}</span></div>${p.status === "deprecated" ? `<p class="deprecation-notice">${icon("alert", true)}Deprecated · Sunset date: ${esc(p.sunset_date)} · Replacement: ${canBrowse(byId[p.replacement_product]) ? productLink(byId[p.replacement_product]) : "Contact the owner"}</p>` : ""}${p.registry_entry ? `<p class="registry-notice">Listed for the registry. Access through ${bus[p.tenant].name}.</p>` : ""}</div><div class="product-watch">${starControl(p)}${watchControl(p)}</div></div>
     <div class="product-meta"><span>Owner <strong>${esc(p.team.name)}</strong>${p.owner_kind === "domain" ? ` · ${esc(domainOwnerLabel(p))}` : ""}</span><span>Steward <strong>${esc(memberName(p, "steward") || "Not set")}</strong></span><span>Platform <strong>${esc(memberName(p, "platformOwner"))}</strong></span><span>Support <strong>${esc(p.support[0]?.channel || "Not set")}</strong></span></div>${isExternal(p) ? `<p class="external-platform-notice">Runs on <strong>${esc(platformLabel(p.platform))}</strong>. Listed from its contract in Git; Unity Catalog does not hold this data.</p>` : ""}${visibilityLine(p)}
     <div class="product-actions">${buyBox(p)}<button data-action="product-yaml" aria-expanded="false" aria-controls="product-yaml">${icon("code", true)}Show ODPS YAML</button><button data-copy="${code(p)}" data-copy-label="Stand code">${icon("copy", true)}Copy stand code</button><button data-action="change" data-product="${p.id}">${icon("branch", true)}${isOwner(p) ? "Propose a change" : "Propose a change as a consumer"}</button>${externalAction}</div>
     <div id="product-yaml" hidden><pre>${esc(yaml(p.spec))}</pre></div>
@@ -1334,16 +1431,16 @@
   }
 
   function renderParts(p) {
-    if (p.build === "domain_team") return `<h2 class="section-heading">Built by the global domain team</h2><p class="quiet">Contracted inputs to ${esc(p.name)}.</p><div class="table-scroll"><table class="domain-inputs"><thead><tr><th>Owner</th><th>Source product</th><th>Contract</th><th>Version</th></tr></thead><tbody>${p.inputPorts.map(port => { const source = byId[port.source_product || port.name]; return `<tr><td>${esc(bus[source.tenant]?.name || "Group")}</td><td>${canBrowse(source) ? `${chip(source)} ${productLink(source)}` : "Not visible to you"}</td><td><code>${identifier(port.contractId)}</code></td><td>${esc(port.version)}</td></tr>`; }).join("")}</tbody></table></div>`;
+    if (p.build === "domain_team") return `<h2 class="section-heading neutral-header">Built by the global domain team</h2><p class="quiet">Contracted inputs to ${esc(p.name)}.</p><div class="table-scroll"><table class="domain-inputs"><thead><tr><th>Owner</th><th>Source product</th><th>Contract</th><th>Version</th></tr></thead><tbody>${p.inputPorts.map(port => { const source = byId[port.source_product || port.name]; return `<tr><td>${esc(bus[source.tenant]?.name || "Group")}</td><td>${canBrowse(source) ? `${chip(source)} ${productLink(source)}` : "Not visible to you"}</td><td><code>${identifier(port.contractId)}</code></td><td>${esc(port.version)}</td></tr>`; }).join("")}</tbody></table></div>`;
     const counts = status => p.parts.filter(part => part.status === status).length;
-    return `<h2 class="section-heading parts-summary">Built from ${p.parts.length} BU parts · ${counts("delivered")} delivered · ${counts("late")} late · ${counts("missing")} missing</h2><div class="table-scroll"><table class="parts-table"><thead><tr><th>BU</th><th>Part schema</th><th>Part contract and version</th><th>Status</th><th>Last delivery</th><th>SLA</th><th>Source product</th></tr></thead><tbody>${p.parts.map(part => {
+    return `<h2 class="section-heading parts-summary neutral-header">Built from ${p.parts.length} BU parts · ${counts("delivered")} delivered · ${counts("late")} late · ${counts("missing")} missing</h2><div class="table-scroll"><table class="parts-table"><thead><tr><th>BU</th><th>Part schema</th><th>Part contract and version</th><th>Status</th><th>Last delivery</th><th>SLA</th><th>Source product</th></tr></thead><tbody>${p.parts.map(part => {
       const source = byId[part.source_product];
       const contract = data.contracts[part.contract_id];
       const reference = contract.doc.customProperties.find(cp => cp.property === "implementsContract").value;
       const group = data.contracts[part.group_contract_id];
       const version = reference.split("@").pop();
       const implemented = version === group.doc.version ? group.doc : group.registry.previous_versions.find(previous => previous.doc.version === version).doc;
-      return `<tr data-part="${part.bu}"><th scope="row">${bus[part.bu].name}</th><td><code>${identifier(part.part_schema)}</code></td><td><details class="part-contract"><summary><code>${identifier(part.contract_id)}</code> · v${part.version}</summary><pre>${esc(yaml(contract.doc))}</pre></details><details class="part-contract group-part-contract"><summary>Implements <code>${identifier(reference)}</code></summary><pre>${esc(yaml(implemented))}</pre></details>${version !== group.doc.version ? `<details class="part-contract current-group-contract"><summary>Current group contract · v${esc(group.doc.version)}</summary><pre>${esc(yaml(group.doc))}</pre></details>` : ""}${partConformance(part)}</td><td>${partStatus(part.status)}</td><td>${esc(part.last_delivery || "No delivery")}</td><td>${esc(part.sla)}</td><td>${canBrowse(source) ? `${chip(source)} ${productLink(source)}` : "Not visible to you"}</td></tr>`;
+      return `<tr data-part="${part.bu}"><th scope="row">${bus[part.bu].name}</th><td><code>${identifier(part.part_schema)}</code></td><td><details class="part-contract"><summary>${icon("chevron", true)}<span><code>${identifier(part.contract_id)}</code> · v${part.version}</span></summary><pre>${esc(yaml(contract.doc))}</pre></details><details class="part-contract group-part-contract"><summary>${icon("chevron", true)}<span>Implements <code>${identifier(reference)}</code></span></summary><pre>${esc(yaml(implemented))}</pre></details>${version !== group.doc.version ? `<details class="part-contract current-group-contract"><summary>${icon("chevron", true)}<span>Current group contract · v${esc(group.doc.version)}</span></summary><pre>${esc(yaml(group.doc))}</pre></details>` : ""}${partConformance(part)}</td><td>${partStatus(part.status)}</td><td>${esc(part.last_delivery || "No delivery")}</td><td>${esc(part.sla)}</td><td>${canBrowse(source) ? `${chip(source)} ${productLink(source)}` : "Not visible to you"}</td></tr>`;
     }).join("")}</tbody></table></div><p class="panel-note">Contact ${esc(p.team.name)} for the domain product. Each BU owns its part's delivery. Conformance is checked in CI against the group part contract.</p>`;
   }
 
@@ -1402,6 +1499,33 @@
     return `<div class="use-port" data-use-platform="${esc(info.platform)}"><strong>Use this port</strong><div class="use-links">${info.links.map(link => `<a href="${esc(link.href)}" target="_blank" rel="noopener">${esc(link.label)} ${icon("external", true)}</a>`).join("")}${reqCtrl}</div><div class="use-snippets"><div class="use-snippet-card"><div class="use-snippet-head"><strong>${esc(info.snippetLabel)}</strong><button class="text-button" data-copy="${esc(info.snippet)}" data-copy-label="${esc(info.snippetLabel)}">${icon("copy", true)}${esc(info.copyLabel)}</button></div><pre>${esc(info.snippet)}</pre></div><div class="use-snippet-card"><div class="use-snippet-head"><strong>Contract test (Data Contract CLI)</strong><button class="text-button" data-copy="${esc(info.testCommand)}" data-copy-label="Contract test command">${icon("copy", true)}Copy command</button></div><pre>${esc(info.testCommand)}</pre></div></div></div>`;
   }
 
+  function renderAgentContext(p, port) {
+    const tools = ["search_products", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms"];
+    const connection = `<p class="panel-note" data-agent-endpoint>Read-only MCP endpoint <code>/mcp</code> when served by the app.</p><ul class="agent-tools" aria-label="Read-only MCP tools">${tools.map(name => `<li><code>${name}</code></li>`).join("")}</ul>`;
+    const heading = `<h3 id="agent-title-${esc(port.id)}">For agents</h3>`;
+    let pack;
+    try { pack = buildContextPack(data, p.id, port.id); }
+    catch (error) {
+      return `<section class="agent-context" data-agent-port="${esc(port.id)}" aria-labelledby="agent-title-${esc(port.id)}">${heading}<p class="warning" role="status">${esc(error.message)}. Review the full contract above and reduce its optional metadata.</p>${connection}</section>`;
+    }
+    const columns = pack.schema.flatMap(s => s.properties);
+    const failed = Object.entries(pack.quality.columns).filter(([, result]) => result === "fail").map(([name]) => name);
+    const status = pack.quality.latest.status || "unknown";
+    const statusClass = status === "passed" ? "success" : status === "failed" ? "critical" : "warning";
+    const bytes = new TextEncoder().encode(JSON.stringify(pack)).length;
+    return `<section class="agent-context" data-agent-port="${esc(port.id)}" aria-labelledby="agent-title-${esc(port.id)}">${heading}
+      <p class="prose">${esc(pack.purpose)}</p>
+      <dl class="agent-facts"><dt>Product</dt><dd>${esc(pack.product.stand_code)} · ${esc(pack.product.name)}</dd><dt>Schema</dt><dd>${columns.length} documented fields · ${esc(pack.port.kind)} on ${esc(pack.port.platform)}</dd><dt>Latest check</dt><dd><span class="${statusClass}">${icon(status === "passed" ? "check" : "alert", true)}${esc(status)}</span> · ${esc(pack.quality.latest.checked_at || "No run recorded")}${failed.length ? `<br>Failing columns: ${failed.map(name => `<code>${esc(name)}</code>`).join(", ")}` : ""}</dd><dt>SLA</dt><dd>${esc(pack.sla.state)}</dd><dt>Access</dt><dd>${esc(pack.access.request_mode)}${pack.access.destination ? ` · ${esc(pack.access.destination)}` : ""}<br>Ask for <code>${esc(pack.access.ask_for.location)}</code> at contract v${esc(pack.access.ask_for.contract_version)}, with the requesting principal and intended purpose.${pack.access.note ? `<br>${esc(pack.access.note)}` : ""}</dd></dl>
+      <p class="prose"><strong>Usage:</strong> ${esc(pack.usage)}</p><p class="prose"><strong>Limitations:</strong> ${esc(pack.limitations)}</p>
+      <p class="prose"><strong>Terms of use:</strong> ${esc([pack.terms_of_use.usage, pack.terms_of_use.limitations].filter(Boolean).join(" ") || "No terms documented. Check with the owner before use.")}</p>
+      ${pack.context ? `<p><strong>Owner guidance</strong></p><pre>${esc(JSON.stringify(pack.context, null, 2))}</pre>` : ""}
+      ${pack.sample_query ? `<p><strong>Sample query</strong></p><pre class="agent-query">${esc(pack.sample_query)}</pre>` : `<p class="panel-note">No SQL sample is documented for this port. Its contract identifies the platform and location.</p>`}
+      <p class="panel-note agent-sources">${Object.entries(pack.sources).map(([name, source]) => `${esc(name)}: <code>${esc(source.repository || "Unknown repository")}/${esc(source.path || "Unknown path")}</code> @ <code>${esc(source.commit || "Unknown commit")}</code>`).join("<br>")}</p>
+      ${pack.truncated ? `<p class="warning">${pack.truncated.column_descriptions} column descriptions shortened; ${pack.truncated.optional_columns} optional columns omitted to fit 16 KiB. Read the full contract above for the complete schema.</p>` : ""}
+      <details class="agent-json"><summary aria-label="Context pack JSON for ${esc(port.name)}">${icon("chevron", true)}Context pack JSON<span class="quiet">${(bytes / 1024).toFixed(1)} KiB</span></summary><pre tabindex="0" data-agent-json>${esc(JSON.stringify(pack, null, 2))}</pre></details>
+      ${connection}</section>`;
+  }
+
   function renderContracts(p) {
     const ownerAction = isOwner(p) ? `<div class="port-owner-actions"><button data-action="change" data-product="${p.id}" data-change="add-port">${icon("plus", true)}Add an output port</button></div>` : "";
     return ownerAction + p.outputPorts.map(port => {
@@ -1419,7 +1543,7 @@
       <div class="table-scroll"><table class="contract-table"><thead><tr><th>Property</th><th>Logical type</th><th>Description</th><th>Classification</th><th>Business terms · business glossary</th><th>Quality</th></tr></thead><tbody>${properties.map(prop => `<tr><td><code>${esc(prop.name)}</code>${prop.semanticType ? `<br><small>${prop.semanticType}</small>` : ""}</td><td>${esc(prop.logicalType)}</td><td>${esc(prop.description)}</td><td>${esc(prop.classification)}</td><td>${(prop.authoritativeDefinitions || []).map(def => `<a class="term-link" href="${esc(def.url)}" title="${esc(termId(def))} · Open in business glossary">${esc(termName(def))}</a>`).join("") || `<span class="warning">Group term missing</span>`}</td><td>${propertyQualityCell(results[prop.name])}</td></tr>`).join("")}</tbody></table></div>
       <h3>Quality rules by ODCS dimension</h3><div class="quality-rules">${rules.length ? rules.map(rule => { const result = registry.quality_results[rule.dimension]; return `<div class="rule-row" data-quality-dimension="${rule.dimension}" data-result="${result}"><strong>${esc(rule.dimension)}</strong><span>${esc(rule.description)} <span class="${result === "passed" ? "success" : "critical"}">${icon(result === "passed" ? "check" : "close", true)}${result}</span></span></div>`; }).join("") : `<p class="warning">No quality rules defined.</p>`}</div>
       <h3>Service level agreement</h3>${contract.slaProperties?.length ? `<div class="contract-facts">${contract.slaProperties.map(property => `<span>${esc(property.property)}: <strong>${esc(property.value)} ${esc(property.unit || "")}</strong></span>`).join("")}</div>` : `<p class="warning">No SLA declared. The product fails Group policy GP-04.</p>`}
-      <h3>Terms of use</h3><p class="prose">${esc(termsOfUse(contract))}</p>${renderUsePort(p, port, contract, reqCtrl)}</section>`;
+      <h3>Terms of use</h3><p class="prose">${esc(termsOfUse(contract))}</p>${renderUsePort(p, port, contract, reqCtrl)}${renderAgentContext(p, port)}</section>`;
     }).join("");
   }
 
@@ -1673,7 +1797,7 @@
     const nodeKindText = node?.kind === "service"
       ? `service · ${node.consumer_kind || "service"}${node.platform && node.platform !== "databricks" ? ` · ${platformLabel(node.platform)}` : ""}`
       : `${(node?.kind || "asset").replace("_", " ")}${node?.external ? " · external lineage" : ""}`;
-    return `<${p && !hidden ? "a" : "button"} ${p && !hidden ? `href="#/product/${p.id}"` : `type="button" data-graph-select="${item.id}" aria-pressed="${anchor}"`} class="graph-node${p && !hidden ? ` family-${p.domain[0]}` : node?.domain ? ` family-${node.domain[0]}` : ""}${hidden ? " masked" : ""}${graph.blast.has(item.id) ? " is-highlight" : ""}${anchor ? " is-anchor" : ""}" data-node="${item.id}" data-node-kind="${esc(node?.kind || (p ? "product" : "asset"))}" data-direction="${direction}" title="${hidden ? "Browse permission is required to see this node" : "Highlight the path to this product"}">${hidden ? `<span class="node-kind">${icon("lock")}Restricted node</span><strong>Not visible to you</strong>` : p ? `${chip(p)}<span class="node-name">${esc(p.name)}</span><span class="node-kind">${ownerName(p)}${isExternal(p) ? ` · ${esc(platformLabel(p.platform))}` : ""}${item.depth > 1 ? " · depth 2" : ""}</span>` : `<span class="node-kind">${icon(nodeIcons[node?.kind] || "graph")}${esc(nodeKindText)}</span><span class="node-name">${esc(node?.name || item.id)}</span>${node?.kind === "part" ? partStatus(node.status) : ""}`}${flag}</${p && !hidden ? "a" : "button"}>`;
+    return `<${p && !hidden ? "a" : "button"} ${p && !hidden ? `href="#/product/${p.id}"` : `type="button" data-graph-select="${item.id}" aria-pressed="${anchor}"`} class="graph-node${p && !hidden ? ` family-${p.domain[0]}` : ""}${hidden ? " masked" : ""}${graph.blast.has(item.id) ? " is-highlight" : ""}${anchor ? " is-anchor" : ""}" data-node="${item.id}" data-node-kind="${esc(node?.kind || (p ? "product" : "asset"))}" data-direction="${direction}" title="${hidden ? "Browse permission is required to see this node" : "Highlight the path to this product"}">${hidden ? `<span class="node-kind">${icon("lock")}Restricted node</span><strong>Not visible to you</strong>` : p ? `${chip(p)}<span class="node-name">${esc(p.name)}</span><span class="node-kind">${ownerName(p)}${isExternal(p) ? ` · ${esc(platformLabel(p.platform))}` : ""}${item.depth > 1 ? " · depth 2" : ""}</span>` : `<span class="node-kind">${icon(nodeIcons[node?.kind] || "graph")}${esc(nodeKindText)}</span><span class="node-name">${esc(node?.name || item.id)}</span>${node?.kind === "part" ? partStatus(node.status) : ""}`}${flag}</${p && !hidden ? "a" : "button"}>`;
   }
 
   function renderGraphBody(p, fullScreen = false) {
@@ -1691,7 +1815,7 @@
   function renderGraph(id) {
     const p = byId[id];
     if (!canBrowse(p)) { renderUnavailable("This product graph is not visible to you."); return; }
-    main.innerHTML = `<a class="back-link" href="#/product/${p.id}">${icon("back", true)}Back to product</a><div class="page-heading"><div><h1>The product in context</h1><p>${chip(p)} ${esc(p.name)}</p></div>${buyBox(p)}</div>${renderGraphBody(p, true)}`;
+    main.innerHTML = `<a class="back-link" href="#/product/${p.id}">${icon("back", true)}Back to product</a><div class="page-heading acrylic-header family-${p.domain[0]}"><div><h1>The product in context</h1><p>${chip(p)} ${esc(p.name)}</p></div>${buyBox(p)}</div>${renderGraphBody(p, true)}`;
     setupGraph(p);
   }
 
@@ -1935,7 +2059,7 @@
     const draftCount = Object.keys(state.drafts).length;
     const viewCount = state.views.length;
     const reqCount = state.requests.length;
-    main.innerHTML = `<div class="page-heading"><div><h1>About this prototype</h1><p>A working sketch of a regional Data Marketplace.</p></div></div><div class="prose"><label class="field view-role">View as:<select id="view-role">${personas.map(p => `<option value="${esc(p.id)}" ${state.viewRole === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label><p class="panel-note">Prototype persona switch (synced with View as at the bottom of the sidebar). Product owners see governance details for their own BUs (BU A and BU C); the Group Data Office sees every BU.</p><h2>What you can explore</h2><p>Find a product in a hall, read its ports and contracts, inspect KPIs and lineage, and try an access request or a proposed change. Group view brings domains and BUs together; My BU shows the path from local to global publication.</p><h2>What is invented</h2><p>All ${products.length} products, the 12 BU labels, contracts, usage figures, scores, groups and request outcomes are sample data. The domain structure is an invented general taxonomy. No real products, figures or people are shown.</p><h2>Three kinds of product</h2><p>Local products belong to one BU. Global products from BUs are few: they are listed so the group knows they exist, with access through the BU. Global domain products are the group's harmonized offering, owned by global domain owners and built from BU parts or by the global domain team in a domain catalog.</p><h2>Products from other platforms</h2><p>Products that run on Snowflake, BigQuery, PostgreSQL, SQL Server or Kafka are listed from their ODPS specifications and ODCS 3.2.0 contracts in Git. CI tests each contract against its <code>prod</code> server with the Data Contract CLI. Consumers request access through the access management system directly, and the platform's own owners grant it; there is no Databricks copy and no Unity Catalog object.</p><h2>Where the real app gets its data</h2><p>The app reads <code>group_registry</code> as the signed-in user, with a row filter on browse groups (ABAC once approved). Unity Catalog supplies live global product metadata; Git holds ODPS specs and ODCS 3.2.0 contracts. The access management system handles access decisions through Request for access. Changes open a reviewed pull request; CI and the release job apply the spec.</p><p>One Databricks App runs in the Group Data Office's workbench workspace per region. Working data stays with producers. OpenSharing stays off when configured.</p>${regionNote(true)}
+    main.innerHTML = `<div class="page-heading"><div><h1>About this prototype</h1><p>A working sketch of a regional Data Marketplace.</p></div></div><div class="prose"><label class="field view-role">View as:<select id="view-role">${personas.map(p => `<option value="${esc(p.id)}" ${state.viewRole === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label><p class="panel-note">Prototype persona switch (synced with View as at the bottom of the sidebar). Product owners see governance details for their own BUs (BU A and BU C); the Group Data Office sees every BU.</p><h2>What you can explore</h2><p>Find a product in a hall, read its ports and contracts, inspect KPIs and lineage, and try an access request or a proposed change. Group view brings domains and BUs together; My BU shows the path from local to global publication.</p><h2>What is invented</h2><p>All ${products.length} products, the 12 BU labels, contracts, usage figures, scores, groups and request outcomes are sample data. The domain structure is an invented general taxonomy. No real products, figures or people are shown.</p><h2>Three kinds of product</h2><p>Local products belong to one BU. Global products from BUs are few: they are listed so the group knows they exist, with access through the BU. Global domain products are the group's harmonized offering, owned by global domain owners and built from BU parts or by the global domain team in a domain catalog.</p><h2>Products from other platforms</h2><p>Products that run on Snowflake, BigQuery, PostgreSQL, SQL Server or Kafka are listed from their ODPS specifications and ODCS 3.2.0 contracts in Git. CI tests each contract against its <code>prod</code> server with the Data Contract CLI. Consumers request access through the access management system directly, and the platform's own owners grant it; there is no Databricks copy and no Unity Catalog object.</p><h2>Where the real app gets its data</h2><p>The app reads <code>group_registry</code> as the signed-in user, with a row filter on browse groups (ABAC where enabled). Unity Catalog supplies live global product metadata; Git holds ODPS specs and ODCS 3.2.0 contracts. The access management system handles access decisions through Request for access. Changes open a reviewed pull request; CI and the release job apply the spec.</p><p>One Databricks App runs in the Group Data Office's workbench workspace per region. Working data stays with producers. OpenSharing stays off when configured.</p>${regionNote(true)}
     <section class="section" id="your-data"><h2>Your data in this app</h2><p>This prototype stores only your personal preferences and history in browser localStorage under keys prefixed with <code>mkt.</code>.</p><table class="app-data-table"><thead><tr><th>Stored item</th><th class="number">Count</th></tr></thead><tbody><tr><th scope="row">Watches</th><td class="number" data-app-count="watches">${watchCount}</td></tr><tr><th scope="row">Stars</th><td class="number" data-app-count="stars">${starTotal}</td></tr><tr><th scope="row">Drafts</th><td class="number" data-app-count="drafts">${draftCount}</td></tr><tr><th scope="row">Saved views${state.defaultView ? ` (default: ${esc(state.defaultView)})` : ""}</th><td class="number" data-app-count="views">${viewCount}</td></tr><tr><th scope="row">Request log</th><td class="number" data-app-count="requests">${reqCount}</td></tr></tbody></table>${state.confirmingDelete ? `<div class="inline-confirm" role="region" aria-label="Confirm deletion of your app data"><p>Remove all watches, stars, drafts, saved views and request log entries stored in this browser?</p><div class="panel-actions"><button class="danger" data-action="delete-data-confirm">Confirm deletion</button><button data-action="delete-data-cancel">Cancel</button></div></div>` : `<button data-action="delete-data-ask">Delete my app data</button>`}<p class="panel-note">In the app the same deletion runs when your account is removed from the identity provider.</p></section>
     <h2>What needs real material</h2><ul><li>The BU and product registry, its browse groups and regional boundaries.</li><li>Versioned ODPS specs, ODCS 3.2.0 contracts and business glossary links.</li><li>Quality runs, SLA history, group counts, costs and observed lineage.</li><li>Workbench links, the Genie Agent, product repositories and access management destinations.</li><li>Entra ID sign-in, user authorisation and an embedded AI/BI dashboard.</li></ul><h2>Trying the error state</h2><p>The sample product <a href="#/product/legal_matter_aggregates">Legal matter aggregates</a> has no request destination. Open its request panel to see the simulated access management routing error.</p><div class="about-links"><a class="button-link" href="architecture.html" target="_blank" rel="noopener">View the architecture ${icon("external", true)}</a><a class="button-link" href="#/product/motor_claims_notification">Open the flagship product ${icon("arrow", true)}</a></div><h2>Keyboard</h2><p>Press / to search, use arrow keys to move between aisles, Enter to filter the directory, and Esc to clear the aisle or close a panel. Open a product from the directory. Product tabs support Left, Right, Home and End.</p></div>`;
   }
@@ -2827,7 +2951,7 @@
         const url = resolveRequestUrl(p, port);
         const doc = data.contracts[port.contractId].doc;
         return `<div class="request-port-static" data-external-request-port="${esc(port.id)}"><div>${portCode(p, port)} <strong>${esc(port.name)}</strong><small>${kinds[port.kind].label} · ${classification(doc)} · <code>${identifier(port.location || "")}</code></small></div><p class="quiet">${esc(termsOfUse(doc))}</p><code class="external-request-url">${esc(url)}</code><div><a class="button-link primary" data-request-mode="external" href="${esc(url)}" target="_blank" rel="noopener">Request in the access management system ${icon("external", true)}</a></div></div>`;
-      }).join("")}<p class="panel-note">Placeholder the access management system link (.example) with product, port and platform filled in. No live request is sent.</p>`;
+      }).join("")}<p class="panel-note">Placeholder access management link (.example) with product, port and platform filled in. No live request is sent.</p>`;
     }
     if (view.phase === "done") return `<div class="state-message"><h3 class="success">${icon("check")}Request sent.</h3><p>Request sent. Access management routes it to ${esc(p.team.name)}. Track it in access management or in My requests.</p>${view.prRef ? `<p>On approval, simulated pull request <code>${esc(view.prRef)}</code> adds this port to ${esc(view.forProductName)}'s input ports.</p>` : ""}${view.forConsumerName ? `<p>Consumer entry: <strong>${esc(view.forConsumerName)}</strong> (<code>${esc(view.forConsumerId)}</code>).</p>` : ""}<p><code>${esc(view.reference)}</code></p><a href="https://access.example/requests/${view.reference}" target="_blank" rel="noopener">Track it in access management ${icon("external", true)}</a><a href="#/requests">My requests ${icon("arrow", true)}</a></div><p class="panel-note">Simulated request. No message or access request was sent.</p>`;
     if (view.phase === "error") return `<div class="state-message"><h3 class="critical">${icon("alert")}Request could not be routed</h3><p>This product has no request destination. Its owner is notified.</p><p class="panel-note">Simulated error. Contact ${esc(p.team.name)} through ${esc(p.support[0]?.channel)}.</p></div><div class="panel-actions"><button data-action="request-retry">Back to request</button></div>`;
@@ -2944,7 +3068,12 @@
       const p = byId[view.product];
       view.phase = p.request_destination ? "done" : "error";
       if (view.phase === "done") {
-        view.reference = "ACCESS-REQ-" + String(100000 + Math.floor(Math.random() * 900000));
+        let reference = 100000 + Math.floor(Math.random() * 900000);
+        const usedReferences = new Set(state.requests.map(request => request.reference));
+        while (usedReferences.has("ACCESS-REQ-" + reference)) {
+          reference = reference === 999999 ? 100000 : reference + 1;
+        }
+        view.reference = "ACCESS-REQ-" + reference;
         const principal = (forProd || forConsumer || view.principal === "service") ? view.servicePrincipal.trim() : view.principal;
         const entry = {
           product: p.id,
@@ -3657,6 +3786,11 @@
     if (event.target.closest("#group-matrix") && !event.relatedTarget?.closest("#group-matrix")) setTowerCrosshair("", "");
   });
   document.addEventListener("scroll", () => { tooltip.hidden = true; if (state.tour) requestAnimationFrame(() => positionTourCard(false)); }, true);
+  const compactTopbar = window.matchMedia("(max-width: 719px)");
+  const region = document.querySelector(".region");
+  const placeRegion = () => document.querySelector(compactTopbar.matches ? ".rail-bottom" : ".topbar").append(region);
+  compactTopbar.addEventListener("change", placeRegion);
+  placeRegion();
   document.querySelector("#menu-button").addEventListener("click", () => {
     const open = document.querySelector("#rail").classList.toggle("menu-open"); document.querySelector("#menu-button").setAttribute("aria-expanded", String(open));
   });

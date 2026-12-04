@@ -55,6 +55,7 @@
   --radius-node: 10px;
   --radius-tile: 6px;
   --radius-strip: 999px;
+  --small: 17px;
   --lit-edge: var(--petrol);
   font-family: "Fira Sans", sans-serif;
   font-size: 16px;
@@ -877,25 +878,6 @@ body {
 .mini-prod-owner {
   color: var(--ink);
   font-weight: 600;
-}
-
-.mini-cert {
-  border-radius: var(--radius-small);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--secondary);
-}
-
-.mini-cert-icon {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  stroke: var(--petrol);
-  fill: none;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .mini-prod-name {

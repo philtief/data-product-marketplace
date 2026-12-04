@@ -36,7 +36,10 @@ def test_readme_art_loads_only_local_assets_and_no_external_urls(filename):
     source = (ART_DIR / filename).read_text()
     hrefs = re.findall(r'<link[^>]+href=["\']([^"\']+)["\']', source)
     srcs = re.findall(r'<script[^>]+src=["\']([^"\']+)["\']', source)
-    assert set(hrefs) == {"data:,", "../fonts.css", "art.css"}, (filename, hrefs)
+    expected_styles = {"data:,", "../fonts.css", "art.css"}
+    if filename in {"anatomy.html", "journey.html"}:
+        expected_styles.add("../certification.css")
+    assert set(hrefs) == expected_styles, (filename, hrefs)
     assert srcs == ["../data.js"], (filename, srcs)
     urls = re.findall(r"(?:https?:)?//[^\s\"'<>`)}]+", source)
     non_xmlns = [u for u in urls if u != "http://www.w3.org/2000/svg"]

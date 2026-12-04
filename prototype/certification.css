@@ -1,0 +1,24 @@
+/* One mark-and-word stamp grammar for the app and README artwork. */
+.certification {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--petrol);
+  border-radius: var(--radius-strip);
+  background: var(--panel);
+  color: var(--petrol);
+  white-space: nowrap;
+  font-family: "Fira Sans Condensed", sans-serif;
+  font-weight: 600;
+  font-size: var(--small, .75rem);
+  line-height: 1.5;
+  text-transform: capitalize;
+  vertical-align: middle;
+}
+.certification--gold { background: var(--petrol); color: var(--panel); }
+.certification--silver { border: 3px double var(--petrol); padding: 0 6px; }
+.certification--bronze { border-style: solid; }
+.certification--none { border-style: dashed; }
+.certification svg { width: 13px; height: 13px; flex: 0 0 13px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
