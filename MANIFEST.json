@@ -1,5 +1,5 @@
 {
-  "build_id": "80cdc421fda6107ed2d18084f89570d60c5f04309efe91fdc1692e68aa82f752",
+  "build_id": "9fc7610ddc407e89a652aa686641ea692cf1ceef7051734cd7093f640a20cfa0",
   "files": {
     ".github/workflows/test.yml": {
       "kind": "overlay",
@@ -31,10 +31,10 @@
     },
     "README.md": {
       "kind": "overlay",
-      "output_sha256": "9e47cb221ca5a33f930ee3ee09053a6313d23aca497719c84ed1c1ee69411674",
+      "output_sha256": "490b109b1e118026ac60d88fe5e219a50ac1dc4bd5770596bc4ed35a7f27d591",
       "rules": {},
       "source": "oss/overlay/README.md",
-      "source_sha256": "9e47cb221ca5a33f930ee3ee09053a6313d23aca497719c84ed1c1ee69411674"
+      "source_sha256": "490b109b1e118026ac60d88fe5e219a50ac1dc4bd5770596bc4ed35a7f27d591"
     },
     "THIRD_PARTY_NOTICES.md": {
       "kind": "overlay",
@@ -491,7 +491,7 @@
     },
     "tests/artifacts/add-port.png": {
       "kind": "smoke",
-      "output_sha256": "3687f439ab44601894c4f7caa6cb88f51ad3ea309ec8ca97bfe6798497319dea",
+      "output_sha256": "7c001f23fecf7067c48e92e042bddeef23e2ec0a22b59d381adcb5029f820c0a",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -561,7 +561,7 @@
     },
     "tests/artifacts/directory-selected.png": {
       "kind": "smoke",
-      "output_sha256": "29b8ba2bf45bfffa96898411be9e6d138ce4f136a181fb86e24753cf95e71fdd",
+      "output_sha256": "5ca0e95ecbb7b8e48744d5fbcbf47367300bf0ab8dc4e5df25ee5110e4e59b76",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -589,14 +589,14 @@
     },
     "tests/artifacts/edit-product.png": {
       "kind": "smoke",
-      "output_sha256": "94b0130f1be0c294734c7c05bd6bd8edb7505c565b0fdb3685fb7befe86b5918",
+      "output_sha256": "9feb9d9b686fa8631dfe170db87fdd76368b932b40dffb794498e2ebe882474b",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
     },
     "tests/artifacts/excel-import.png": {
       "kind": "smoke",
-      "output_sha256": "7b4b6a8cfe71216e364b7511abdee94e70eea1d15cb4b9a14ab07b1c5b251867",
+      "output_sha256": "9f1ed047953f81cabf30aba789086a1751fbd30c9616042748a7f9d8f72aa944",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -638,7 +638,7 @@
     },
     "tests/artifacts/gdo-kpis.png": {
       "kind": "smoke",
-      "output_sha256": "603a498aba4c36dd060f942b7ce7365576e8528d59580b5b6ccdb5834ab94168",
+      "output_sha256": "c37f17da82ec65cba1a86eabacf3b7c78dfc63ffd5f885b74173ab6b8c895a55",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -673,7 +673,7 @@
     },
     "tests/artifacts/governance-repositories.png": {
       "kind": "smoke",
-      "output_sha256": "64d732e7bc8e14bf5a84ff3d0099df0491b7aa091002d9b13138b581d11dd384",
+      "output_sha256": "43b5d488ae4d47a83c9486353e0d6166be54b807ac38870497926dcbdfe24cf5",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -694,7 +694,7 @@
     },
     "tests/artifacts/group-tower-70.png": {
       "kind": "smoke",
-      "output_sha256": "a2959f4d2954dc5ca747847cd37e4444bb61394ec89057354d3c36a87a2a7048",
+      "output_sha256": "9f1d9edff8920f344a107a635c13961e088f68e4597af7e4862a311cc594456d",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -715,7 +715,7 @@
     },
     "tests/artifacts/group-tower-selected.png": {
       "kind": "smoke",
-      "output_sha256": "6e8b4d4b6f7f624074dee4dd83e75e025cf6a6a3618fc99dd24f3c25c4a982f0",
+      "output_sha256": "61f386af33a21e5def88b2685261329a0eba0ae5184f9d5475bdb89c9a5eb8b0",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -729,7 +729,7 @@
     },
     "tests/artifacts/group-view.png": {
       "kind": "smoke",
-      "output_sha256": "83666ff56d5590e5f7157eb52cfce2797cc9c580eee003738eb7be0c7ef8100a",
+      "output_sha256": "8a999bedadeaa440a9951af3258c63757d834c9b9f65e23459998037a39a6036",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -806,7 +806,7 @@
     },
     "tests/artifacts/my-bu.png": {
       "kind": "smoke",
-      "output_sha256": "2e656de13c657f05e1891b2ead39c36d7fa3dd8a1f44275e25e05cfdc91baca9",
+      "output_sha256": "4fd4d0157122a6191da7fc3dedec3acd515c96fcdb0685fd8c9b7166f04d0a83",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -841,7 +841,7 @@
     },
     "tests/artifacts/platform-filter.png": {
       "kind": "smoke",
-      "output_sha256": "96c8622188f1f0e2a78316db9ba9351c2aec27bee94de68dbbe572275e8504f7",
+      "output_sha256": "ab8c30acef3142d80967119742950665d17af30e13c0f38a29a832c187de51ba",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -855,14 +855,14 @@
     },
     "tests/artifacts/provenance.json": {
       "kind": "smoke",
-      "output_sha256": "c266d715467f381979f0e376ddac283495086d92c9fb1dfb34b7682e3df0da34",
+      "output_sha256": "ecda3d36e2b911d9d3729f6df31e8f264839d83ee684e003cd1e9b0d274e1b25",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
     },
     "tests/artifacts/publish-checklist.png": {
       "kind": "smoke",
-      "output_sha256": "ce1f3ee962da141d254cae79b8f72ce4e6f0b389ca9490e0ffc6937d25a3396a",
+      "output_sha256": "cefefa6a61eacdbe7805d7ec8099c14e8e64381aec8b52bf5fec894f0e65e364",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -939,14 +939,14 @@
     },
     "tests/artifacts/scope-picker.png": {
       "kind": "smoke",
-      "output_sha256": "1f0ed2ac822eed0379cfb324232ffbf569a595f503c1791c6eb9b106104a4959",
+      "output_sha256": "7e3a72dcbfa6a347de676142bde81e51dbcbaec3913a796b6906b2639546bcb7",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
     },
     "tests/artifacts/state-store.png": {
       "kind": "smoke",
-      "output_sha256": "3aecefbe0eaf7dfd0e04556d7160de9e2e05ffc80bed9456cf8ca909db597fc7",
+      "output_sha256": "ffb8de69f9c09007358321fe5d9692c7e4def88ab2827a3f71b92a71dc465eb3",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -967,7 +967,7 @@
     },
     "tests/artifacts/tour-find.png": {
       "kind": "smoke",
-      "output_sha256": "6eb60dac64b3cc37350b2a19da50442c8ae601f2ab889014ea3c2b784a6cbd1f",
+      "output_sha256": "e7be04f23a3a4955164181dc1ecf7be32bb542a1dfff4ba33f666e26e4fcaa0b",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -981,7 +981,7 @@
     },
     "tests/artifacts/tour-kpis.png": {
       "kind": "smoke",
-      "output_sha256": "1cf884bf7852e50f69f339f1cca658a6043f86c304e815f9ee81e17387b5bfa8",
+      "output_sha256": "f4e310f9c445dc82a5f51a526c64cb5de0d8e27830aae00790a456b90ebba5dd",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -1366,7 +1366,7 @@
     "oss/overlay/.github/workflows/test.yml": "5b83018a33d3316878fb94d7c5f24d44c58c5d2325cc95956787c04f9ea6b754",
     "oss/overlay/.gitignore": "de3a4720aba70bd824977c959e07706088e95f6adefc52d926df4cf720533970",
     "oss/overlay/LICENSE": "6b727b59fc0fd4157206867d36418ad8198494e61386e1f4aefb7820377d950b",
-    "oss/overlay/README.md": "9e47cb221ca5a33f930ee3ee09053a6313d23aca497719c84ed1c1ee69411674",
+    "oss/overlay/README.md": "490b109b1e118026ac60d88fe5e219a50ac1dc4bd5770596bc4ed35a7f27d591",
     "oss/overlay/THIRD_PARTY_NOTICES.md": "528e5529bb530153ef3ef465f50420b45ad6d281bd972a87a102c81fa030d74e",
     "oss/overlay/app/README.md": "32ed3185da5259b97b9eb65b1b65624f222786f92553ab75f534c9254a3d42da",
     "oss/overlay/app/databricks.yml": "4b1820b835cc0c9b0ad0e5163045feb562bd7577d6967430b2da1eadb53bf912",

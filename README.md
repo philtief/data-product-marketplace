@@ -77,17 +77,30 @@ Agents read the same catalogue through the app's MCP endpoint, `/mcp`: nine read
 
 ## See it end to end
 
-Start with an ODPS spec and its ODCS contract in a business unit repository, then open a pull request.
-The group's reusable workflow runs four checks from `checks/run_ci.py`: `schema`, `lint`, `breaking` and `conformance`.
+Data products live in federated Git repositories: each business unit owns its own repository, while a shared group repository holds group-level products, part-contract rules, pinned listings and reusable CI.
 
-| Repository | What to follow |
-| --- | --- |
-| [Group data products](https://github.com/philtief/dpm-example-group-data-products) | Part contracts, listings, repository index and shared CI. |
-| [Business unit A](https://github.com/philtief/dpm-example-bu-a-data-products) | [#1: add a port](https://github.com/philtief/dpm-example-bu-a-data-products/pull/1), [#2: remove a required column](https://github.com/philtief/dpm-example-bu-a-data-products/pull/2), [#3: invalid contract](https://github.com/philtief/dpm-example-bu-a-data-products/pull/3). |
-| [Business unit B](https://github.com/philtief/dpm-example-bu-b-data-products) | ODPS product specs and ODCS contracts. |
+```text
+  dpm-example-bu-a-data-products (BU A)  ──┐
+                                           ├──► PRs call reusable CI & part-contracts in
+  dpm-example-bu-b-data-products (BU B)  ──┘    dpm-example-group-data-products (Group hub)
+                                                               │
+                                         repositories.yaml + listings/ + merged commits
+                                                               ▼
+                                      Registry syncs Git & runs Databricks contract tests
+                                                               │
+                                                               ▼
+                                          data-product-marketplace (this app & /mcp)
+```
 
-After a merge, a configured registry reads the merged commits and CI results, and its Databricks job tests the contracts against data.
-In registry mode, the app shows each contract with its CI and test results.
+| Repository | Role | How it connects |
+| --- | --- | --- |
+| [Group data products](https://github.com/philtief/dpm-example-group-data-products) | Shared hub | Registers BU repos in `repositories.yaml`, defines `part-contracts/` and group `domains/`, pins BU products in `listings/`, and hosts `.github/workflows/contract-ci.yml` (`schema`, `lint`, `breaking`, `conformance`). |
+| [Business unit A](https://github.com/philtief/dpm-example-bu-a-data-products) | BU A products | Owns `products/<product_name>/` (ODPS + ODCS) and calls the group workflow on every PR: [#1: add a port](https://github.com/philtief/dpm-example-bu-a-data-products/pull/1), [#2: remove a required column](https://github.com/philtief/dpm-example-bu-a-data-products/pull/2), [#3: invalid contract](https://github.com/philtief/dpm-example-bu-a-data-products/pull/3). |
+| [Business unit B](https://github.com/philtief/dpm-example-bu-b-data-products) | BU B products | Owns its own `products/<product_name>/` (ODPS + ODCS), checked by the same group workflow. |
+
+For example, `motor_claims_notification` in BU A implements a group part contract (`part-contracts/global_claims_notification_group-bu-a-part.odcs.yaml`), is pinned to its BU commit in `listings/bu-a-motor_claims_notification.yaml`, and contributes to `domains/claims/global_claims_notification_group`.
+After a merge, a configured registry reads `repositories.yaml`, syncs the merged commits and CI results, and runs contract tests against data.
+In registry mode, this app displays each contract with its CI and test results.
 The registry code is outside this public repository; see [architecture](docs/architecture.md).
 
 ## Tests
