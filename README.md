@@ -75,6 +75,21 @@ To show a registry instead of the sample data, deploy in registry mode: the app 
 
 Agents read the same catalogue through the app's MCP endpoint, `/mcp`: nine read-only tools, including a context pack per output port with its contract, quality results, terms of use and a sample query. They see only what the signed-in user can see, and every call is audited. See [For agents: MCP](app/README.md#for-agents-mcp).
 
+## See it end to end
+
+Start with an ODPS spec and its ODCS contract in a business unit repository, then open a pull request.
+The group's reusable workflow runs four checks from `checks/run_ci.py`: `schema`, `lint`, `breaking` and `conformance`.
+
+| Repository | What to follow |
+| --- | --- |
+| [Group data products](https://github.com/philtief/dpm-example-group-data-products) | Part contracts, listings, repository index and shared CI. |
+| [Business unit A](https://github.com/philtief/dpm-example-bu-a-data-products) | [#1: add a port](https://github.com/philtief/dpm-example-bu-a-data-products/pull/1), [#2: remove a required column](https://github.com/philtief/dpm-example-bu-a-data-products/pull/2), [#3: invalid contract](https://github.com/philtief/dpm-example-bu-a-data-products/pull/3). |
+| [Business unit B](https://github.com/philtief/dpm-example-bu-b-data-products) | ODPS product specs and ODCS contracts. |
+
+After a merge, a configured registry reads the merged commits and CI results, and its Databricks job tests the contracts against data.
+In registry mode, the app shows each contract with its CI and test results.
+The registry code is outside this public repository; see [architecture](docs/architecture.md).
+
 ## Tests
 
 With cached Python dependencies and an installed Playwright and Chromium:

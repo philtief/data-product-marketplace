@@ -1,5 +1,5 @@
 {
-  "build_id": "a664e4cc0eb5abfbdda6befaddfce46574806bfda6b86335200046e8fc6b1a5e",
+  "build_id": "80cdc421fda6107ed2d18084f89570d60c5f04309efe91fdc1692e68aa82f752",
   "files": {
     ".github/workflows/test.yml": {
       "kind": "overlay",
@@ -31,10 +31,10 @@
     },
     "README.md": {
       "kind": "overlay",
-      "output_sha256": "2b3c75ff7a48fe975cd4d4e5e6a8141f060089a105a6b0df1c4598bb803150d0",
+      "output_sha256": "9e47cb221ca5a33f930ee3ee09053a6313d23aca497719c84ed1c1ee69411674",
       "rules": {},
       "source": "oss/overlay/README.md",
-      "source_sha256": "2b3c75ff7a48fe975cd4d4e5e6a8141f060089a105a6b0df1c4598bb803150d0"
+      "source_sha256": "9e47cb221ca5a33f930ee3ee09053a6313d23aca497719c84ed1c1ee69411674"
     },
     "THIRD_PARTY_NOTICES.md": {
       "kind": "overlay",
@@ -519,7 +519,7 @@
     },
     "tests/artifacts/column-quality.png": {
       "kind": "smoke",
-      "output_sha256": "194fc4c1c8c152ed7e979ecf4e6ce397432c74ed548c12518e91c4896463ac98",
+      "output_sha256": "4200a48722c75f96810c95aff41d1e77f5c4ab344cb25a5f9dabfdcc687c2019",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -596,7 +596,7 @@
     },
     "tests/artifacts/excel-import.png": {
       "kind": "smoke",
-      "output_sha256": "9f1ed047953f81cabf30aba789086a1751fbd30c9616042748a7f9d8f72aa944",
+      "output_sha256": "7b4b6a8cfe71216e364b7511abdee94e70eea1d15cb4b9a14ab07b1c5b251867",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -610,7 +610,7 @@
     },
     "tests/artifacts/external-product.png": {
       "kind": "smoke",
-      "output_sha256": "00761ae83c528c9b342ba01d3f1e3c0524b8650ffd4f773196b38ae656e296ac",
+      "output_sha256": "0e408c185a247d37da05534539fee95787410d3093090fd3bbdb70206d01ea44",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -638,7 +638,7 @@
     },
     "tests/artifacts/gdo-kpis.png": {
       "kind": "smoke",
-      "output_sha256": "c37f17da82ec65cba1a86eabacf3b7c78dfc63ffd5f885b74173ab6b8c895a55",
+      "output_sha256": "603a498aba4c36dd060f942b7ce7365576e8528d59580b5b6ccdb5834ab94168",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -673,7 +673,7 @@
     },
     "tests/artifacts/governance-repositories.png": {
       "kind": "smoke",
-      "output_sha256": "43b5d488ae4d47a83c9486353e0d6166be54b807ac38870497926dcbdfe24cf5",
+      "output_sha256": "64d732e7bc8e14bf5a84ff3d0099df0491b7aa091002d9b13138b581d11dd384",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -694,7 +694,7 @@
     },
     "tests/artifacts/group-tower-70.png": {
       "kind": "smoke",
-      "output_sha256": "fec5cbfde3e28e04d13699d48e4ac47cf8f86032fa55ef9826d778488a1ea967",
+      "output_sha256": "a2959f4d2954dc5ca747847cd37e4444bb61394ec89057354d3c36a87a2a7048",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -708,7 +708,7 @@
     },
     "tests/artifacts/group-tower-mobile.png": {
       "kind": "smoke",
-      "output_sha256": "7afd64a824b940f5c8c9de87e26c9fd3fc71ff1b2d419a08d29a9a864177da33",
+      "output_sha256": "e05c79d1b2c5b78c358d03db741d502487484dcf7eaedf6b31053be80b2804d0",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -729,7 +729,7 @@
     },
     "tests/artifacts/group-view.png": {
       "kind": "smoke",
-      "output_sha256": "c15c1998268a76c52a717dee8199e28bf2a173549c698f28a24250588c161f22",
+      "output_sha256": "83666ff56d5590e5f7157eb52cfce2797cc9c580eee003738eb7be0c7ef8100a",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -855,7 +855,7 @@
     },
     "tests/artifacts/provenance.json": {
       "kind": "smoke",
-      "output_sha256": "053af10a3578c43a8eebc440e8e3a25e95c558ca1e40a453544fd0250a08d7c7",
+      "output_sha256": "c266d715467f381979f0e376ddac283495086d92c9fb1dfb34b7682e3df0da34",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -869,14 +869,14 @@
     },
     "tests/artifacts/quality-history.png": {
       "kind": "smoke",
-      "output_sha256": "310f501b059cc988267a460778556817a4abc8819b56524a71d6dd0bc36edcf1",
+      "output_sha256": "bfff8112d063364be005ff9714906d0464e060234171215073baee72162e5e4d",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
     },
     "tests/artifacts/quality.png": {
       "kind": "smoke",
-      "output_sha256": "a3692f02f39ed53898b9404c9fdce73a27f8d6bd37834bce0dd2aae0e86f0146",
+      "output_sha256": "dd003b01df3ccf2da407c98642888800de9ed17905d1e225bd6aff0edb056a31",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "54e927ee3bc073af96e850844f514eebe4745c70eb1a069a205753445213eb1b"
@@ -1226,10 +1226,10 @@
     },
     "tests/leak_scan.py": {
       "kind": "overlay",
-      "output_sha256": "542c4a90ae4c921c4ac88ba01c0b513a5125aa67daab92cea20efd8f2cef9f27",
+      "output_sha256": "e1a0d4a45abd269d3e5f0338c562591469a5d4798cff924332fc7d8b09354d19",
       "rules": {},
       "source": "oss/overlay/tests/leak_scan.py",
-      "source_sha256": "542c4a90ae4c921c4ac88ba01c0b513a5125aa67daab92cea20efd8f2cef9f27"
+      "source_sha256": "e1a0d4a45abd269d3e5f0338c562591469a5d4798cff924332fc7d8b09354d19"
     },
     "tests/schemas/LICENSE-APACHE-2.0.txt": {
       "kind": "overlay",
@@ -1275,10 +1275,10 @@
     },
     "tests/test_no_leaks.py": {
       "kind": "overlay",
-      "output_sha256": "aee19273c23193cc81514efd73b083e65b4b9b7de48adbd136a170b8a4f180ac",
+      "output_sha256": "04747f96737cd53aa0bd96aef65ee9fb21788318a3edeabc3098a3d3a70ef3c6",
       "rules": {},
       "source": "oss/overlay/tests/test_no_leaks.py",
-      "source_sha256": "aee19273c23193cc81514efd73b083e65b4b9b7de48adbd136a170b8a4f180ac"
+      "source_sha256": "04747f96737cd53aa0bd96aef65ee9fb21788318a3edeabc3098a3d3a70ef3c6"
     },
     "tests/test_prototype.py": {
       "kind": "source",
@@ -1360,13 +1360,13 @@
     "design/tests/test_favicon.py": "b047f72e7fd9dcdaf6243bf95ec34bc2c4f2d7c882b62ac7515f2eceffd57e74",
     "design/tests/test_prototype.py": "382923868efbea14080f601620a3635b575dd4d12d6e046f2469cb4fb81e9514",
     "design/tests/test_readme_art.py": "af826cb2d66e682025a95008973c3a85d95fce52ca98a893a894db1020691f49",
-    "oss/anon_map.yaml": "463774f4c4b3095e8a2a6e7a7264f865e490899780ebf43a9e86d3bff389b148",
+    "oss/anon_map.yaml": "1b07f37fddc67493d0a05acf093b61cf39c696dd5bf93fed6d640b1b7eba4163",
     "oss/exclude.txt": "878d3769d91a73f09668c6f24dca943e81c06d418a1f03c916e9955b6e0557de",
     "oss/include.txt": "96c8fcf0c6fcb2ec33d8e15a51d3d3ce24f17b4ea3d08af4aa4d8366f17c7fdc",
     "oss/overlay/.github/workflows/test.yml": "5b83018a33d3316878fb94d7c5f24d44c58c5d2325cc95956787c04f9ea6b754",
     "oss/overlay/.gitignore": "de3a4720aba70bd824977c959e07706088e95f6adefc52d926df4cf720533970",
     "oss/overlay/LICENSE": "6b727b59fc0fd4157206867d36418ad8198494e61386e1f4aefb7820377d950b",
-    "oss/overlay/README.md": "2b3c75ff7a48fe975cd4d4e5e6a8141f060089a105a6b0df1c4598bb803150d0",
+    "oss/overlay/README.md": "9e47cb221ca5a33f930ee3ee09053a6313d23aca497719c84ed1c1ee69411674",
     "oss/overlay/THIRD_PARTY_NOTICES.md": "528e5529bb530153ef3ef465f50420b45ad6d281bd972a87a102c81fa030d74e",
     "oss/overlay/app/README.md": "32ed3185da5259b97b9eb65b1b65624f222786f92553ab75f534c9254a3d42da",
     "oss/overlay/app/databricks.yml": "4b1820b835cc0c9b0ad0e5163045feb562bd7577d6967430b2da1eadb53bf912",
@@ -1382,10 +1382,10 @@
     "oss/overlay/prototype/assets/fonts/OFL.txt": "afbebb347befd3dc1cb86b84be025d6e29e4980c12b7be1e9220d6ca7cd4c661",
     "oss/overlay/pytest.ini": "4899a493015b6ad817d4bab13ce4023330697851a3f4111b61bc5d43213bb5b6",
     "oss/overlay/tests/forbidden_public.txt": "9eb4de44806a32eb7faa0178e145c5f60e4afe86a7b4a84751c0d1d0fd8518b0",
-    "oss/overlay/tests/leak_scan.py": "542c4a90ae4c921c4ac88ba01c0b513a5125aa67daab92cea20efd8f2cef9f27",
+    "oss/overlay/tests/leak_scan.py": "e1a0d4a45abd269d3e5f0338c562591469a5d4798cff924332fc7d8b09354d19",
     "oss/overlay/tests/schemas/LICENSE-APACHE-2.0.txt": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
     "oss/overlay/tests/test_data_regen.py": "a5712801224487ed47ab4e02ae5f057aba169c9e3452f514b37a792750db6f9f",
-    "oss/overlay/tests/test_no_leaks.py": "aee19273c23193cc81514efd73b083e65b4b9b7de48adbd136a170b8a4f180ac",
+    "oss/overlay/tests/test_no_leaks.py": "04747f96737cd53aa0bd96aef65ee9fb21788318a3edeabc3098a3d3a70ef3c6",
     "oss/tools/anonymize.py": "751757261f0b992f87b85047080fdfbf2873762dffa8fc18dd1103540f125790",
     "oss/tools/scan.py": "44434463d87bdb9570c0422c0fb560bcc923af7baea1f9cd86230db20cf4e660",
     "research/capability-map.md": "1e95c4dcf7d9555cfc00f7d114bcb31d25e9d5242f86007247abdfc683d701d2"

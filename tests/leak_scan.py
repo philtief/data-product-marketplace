@@ -38,6 +38,8 @@ PUBLIC_HOSTS = {
     "docs.oracle.com", "en.wikipedia.org", "www.w3.org", "127.0.0.1", "localhost",
 }
 PUBLIC_GITHUB_OWNERS = {"databrickslabs", "databricks-solutions", "bitol-io", "opendataproducts", "datacontract", "mozilla"}
+# This project and its example contract repositories, under the maintainer's account.
+PROJECT_REPOSITORIES = re.compile(r"philtief/(?:data-product-marketplace|dpm-example-[a-z0-9-]+)")
 
 
 def load_public_map(path: Path) -> dict[str, Any]:
@@ -67,7 +69,9 @@ def scan_urls(text: str, rel_path: str, cfg: dict[str, Any]) -> list[Finding]:
                 host = (parsed.hostname or "").lower()
                 allowed = host in PUBLIC_HOSTS or host in {"example.com", "example.org"} or host.endswith((".example", ".example.com", ".example.org"))
                 if host == "github.com":
-                    allowed = parsed.path.split("/")[1:2] in [[owner] for owner in PUBLIC_GITHUB_OWNERS]
+                    segments = parsed.path.split("/")
+                    allowed = (segments[1:2] in [[owner] for owner in PUBLIC_GITHUB_OWNERS]
+                               or bool(PROJECT_REPOSITORIES.fullmatch("/".join(segments[1:3]))))
                 allowed = allowed or url in cfg.get("allowed_urls", {}).get(rel_path, [])
                 allowed = allowed and not parsed.username and not parsed.password
             except ValueError:
