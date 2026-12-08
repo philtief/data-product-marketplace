@@ -636,6 +636,24 @@ tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-pan
 .panel-note { font-size: var(--small); color: var(--secondary); margin-top: 12px; }
 .field { display: block; margin-top: 16px; }
 .field > input, .field > select, .field > textarea { display: block; width: 100%; margin-top: 8px; font-weight: 400; }
+
+/* Agent management follows the registry's ruled lists and form controls. */
+.agent-status { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; color: var(--secondary); font-size: var(--meta); }
+.agent-facts { display: flex; flex-wrap: wrap; gap: 16px 24px; margin: 16px 0; }
+.agent-facts dt { font-size: var(--meta); color: var(--secondary); }
+.agent-facts dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.agent-write-list code, .agent-write-list p { overflow-wrap: anywhere; }
+.agent-api-note { padding: 16px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--panel); margin: 16px 0; overflow-wrap: anywhere; }
+.agent-write-list { list-style: none; padding: 0; margin: 16px 0 0; }
+.agent-write-list > li { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 24px 0; border-top: 1px solid var(--rule); }
+.agent-write-list > li > div:first-child { flex: 1; min-width: 0; }
+.agent-write-list h3 { margin-bottom: 8px; }
+.agent-write-list p + p { margin-top: 8px; }
+.agent-write-list pre { overflow-wrap: anywhere; }
+.agent-write-text { white-space: pre-wrap; max-width: 75ch; }
+.agent-decision { width: 280px; flex: 0 0 280px; }
+.agent-decision .field { margin-top: 0; }
+.agent-registry-heading { margin-top: 32px; font-size: var(--lead); }
 .form-error { color: var(--critical); margin-top: 8px; font-size: var(--meta); }
 .state-message { padding: 16px 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .state-message h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -1742,6 +1760,8 @@ tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-pan
   .pipeline-column:nth-child(4) { border-top: 1px solid var(--rule); }
 }
 @media (max-width: 719px) {
+  .agent-write-list > li { flex-direction: column; gap: 16px; }
+  .agent-decision { width: 100%; flex-basis: auto; }
   .owner-fields, .change-files { grid-template-columns: minmax(0, 1fr); }
   .change-files { gap: 24px; }
   .change-file pre { height: 240px; }

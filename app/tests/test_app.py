@@ -1297,7 +1297,7 @@ elif args[:2] not in (["apps", "deploy"], ["apps", "update"]):
     assert_public_scan(staging / ".build", public_tree)
 
 
-def javascript_context_packs(data, ports):
+def javascript_context_packs(data, ports, *, serialized=False):
     root = APP_DIR.parent
     source = root / "prototype/app.js"
     if not source.is_file():
@@ -1314,11 +1314,11 @@ const context = {TextEncoder};
 vm.createContext(context);
 vm.runInContext(source.slice(start, end), context);
 process.stdout.write(JSON.stringify(input.ports.map(([product, port]) => {
-  try { return {pack: context.buildContextPack(input.data, product, port)}; }
+  try { const pack = context.buildContextPack(input.data, product, port); return input.serialized ? JSON.stringify(pack) : {pack}; }
   catch (error) { return {error: error.message}; }
 })));
 """
-    result = subprocess.run(["node", "-e", script, str(source)], input=json.dumps({"data": data, "ports": ports}),
+    result = subprocess.run(["node", "-e", script, str(source)], input=json.dumps({"data": data, "ports": ports, "serialized": serialized}),
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -1389,8 +1389,8 @@ def test_context_query_uses_documented_columns_metric_measures_and_external_loca
     kpi = server.build_context_pack(public_seed, "motor_claims_notification", "notification_kpis")
     assert kpi["port"]["location"] in kpi["sample_query"].replace("`", "")
     assert "MEASURE(`notification_count`)" in kpi["sample_query"] and "GROUP BY ALL" in kpi["sample_query"]
-    for pid in ("claims_assistant", "claims_photos"):
-        assert server.build_context_pack(public_seed, "motor_claims_notification", pid)["sample_query"] is None
+    assert server.build_context_pack(public_seed, "motor_claims_notification", "claims_photos")["sample_query"] is None
+    assert "ai_query(" in server.build_context_pack(public_seed, "motor_claims_notification", "claims_assistant")["sample_query"]
     external = server.build_context_pack(public_seed, "motor_claims_notification", "claims_assistant")["access"]
     assert "{" not in external["destination"] and "claims_assistant" in external["destination"]
 
@@ -1546,13 +1546,15 @@ def agent_client(monkeypatch, public_tree):
         yield c
 
 
-def test_mcp_official_transport_lists_only_nine_read_tools(agent_client):
+def test_mcp_official_transport_lists_thirteen_tools(agent_client):
     initialized = mcp_rpc(agent_client, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
         "clientInfo": {"name": "offline-tests", "version": "1"}})
     assert initialized["serverInfo"]["name"] == "Data Marketplace"
     tools = mcp_rpc(agent_client, "tools/list")["tools"]
-    assert {t["name"] for t in tools} == READ_TOOLS
-    assert all(t["annotations"]["readOnlyHint"] and not t["annotations"]["destructiveHint"] for t in tools)
+    assert {t["name"] for t in tools} == READ_TOOLS | {"get_write_status", "post_feedback", "report_data_issue", "register_agent_consumer"}
+    assert len(tools) == 13
+    assert all(t["annotations"]["readOnlyHint"] == (t["name"] not in {"post_feedback", "report_data_issue", "register_agent_consumer"}) and
+               not t["annotations"]["destructiveHint"] for t in tools)
     req = (APP_DIR / "requirements.txt").read_text()
     assert re.search(r"(?m)^mcp==\d+\.\d+\.\d+$", req)
 
@@ -1677,7 +1679,8 @@ def test_agent_audit_is_caller_scoped_hashes_arguments_and_records_errors(agent_
     mcp_call(agent_client, "get_product", {}, B)  # Validation failures are audited too.
     entries = agent_client.get("/api/agent-audit", headers={"x-forwarded-user": "stable-a"}).json()["entries"]
     assert len(entries) == 2
-    assert set(entries[0]) == {"time", "caller", "tool", "argument_hash", "result_count", "duration_ms"}
+    assert set(entries[0]) == {"time", "caller", "tool", "argument_hash", "result_count", "duration_ms",
+                               "write_id", "outcome"}
     assert entries[0]["caller"] == "stable-a" and entries[0]["tool"] == "search_products"
     assert entries[0]["argument_hash"] == hashlib.sha256(json.dumps(arguments, sort_keys=True, ensure_ascii=False,
         separators=(",", ":")).encode()).hexdigest()

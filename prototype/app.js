@@ -63,8 +63,12 @@
     if (!documentedQuery && doc.context && typeof doc.context === "object") documentedQuery = (doc.context.verifiedStatements || []).flatMap(s => s.customProperties || []).find(p => ["sql", "sampleQuery"].includes(p.property))?.value;
     function query() {
       if (documentedQuery) return documentedQuery;
-      if (!["table", "view", "metric_view"].includes(kind) || !location) return null;
       const columns = schema[0]?.properties || [];
+      if (kind === "model" && location) {
+        const inputs = columns.map(p => "'" + p.name.replaceAll("'", "''") + "', `" + p.name.replaceAll("`", "``") + "`").join(", ");
+        return "SELECT ai_query('" + location.replaceAll("'", "''") + "', " + (columns.length ? `named_struct(${inputs})` : "input_data") + ") AS prediction";
+      }
+      if (!["table", "view", "metric_view"].includes(kind) || !location) return null;
       if (!columns.length) return null;
       const mark = ["snowflake", "postgres"].includes(platform) ? '"' : "`";
       const identifier = value => platform === "sqlserver" ? "[" + value.replaceAll("]", "]]") + "]" : mark + value.split(mark).join(mark + mark) + mark;
@@ -530,6 +534,9 @@
     watchingOnly: false, starsOnly: false, namingView: false, viewName: "", viewDefault: false, activeView: "",
     taskKind: "all", expandedAnalyses: new Set(), confirmingDelete: false, viewRole: readViewRole(), tour: null
   };
+  // Agent state comes only from the signed-in app API, never localStorage or the sample persona.
+  const agentUi = {available: /^https?:$/.test(location.protocol) && !!document.querySelector('meta[name="marketplace-app"][content="true"]'),
+    loading: false, loaded: false, busy: false, error: "", writes: []};
   let directoryTimer, toastTimer, draftTimer, lastPanelTrigger, graphObserver, lastProduct;
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const icon = (name, small = false) => `<svg class="icon${small ? " icon-small" : ""}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -1467,7 +1474,7 @@
     return `<div class="product-columns"><div class="prose"><h2>Purpose</h2><p>${esc(p.description.purpose)}</p><h2>Usage</h2><p>${esc(p.description.usage)}</p><h2>Limitations</h2><p>${esc(p.description.limitations)}</p><h2>Health</h2>${healthLine(p)}<p class="panel-note">Registry snapshot · 10:42 · latest published version</p><h2>Use cases</h2>${p.use.use_cases.map(name => `<span class="use-case">${esc(name)}</span>`).join("")}</div><div><h2 class="section-heading" style="font-size:var(--lead)">Output ports</h2><div class="port-summary">${Object.entries(grouped).map(([group, ports]) => ports.map(port => {
       const reqCtrl = portRequestControl(p, port, true);
       return `<div class="port-summary-item" data-overview-port="${port.id}">${icon(kinds[port.kind].icon)}<div class="port-summary-main"><strong>${esc(port.name)}</strong><small>${group} · ${portCode(p, port)}</small></div>${watchControl(p, port)}<button class="port-jump" data-tab="Ports and contracts" title="View ${esc(port.name)} contract">${icon("arrow", true)}</button>${reqCtrl ? `<div class="port-request-row">${reqCtrl}</div>` : ""}</div>`;
-    }).join("")).join("")}</div><section class="section"><h2>Input ports</h2><ul class="input-list">${p.inputPorts.length ? p.inputPorts.map(port => { const upstream = byId[port.name]; return `<li>${canBrowse(upstream) ? `${chip(upstream)} ${productLink(upstream)}` : "Not visible to you"}<small class="quiet"> · v${esc(port.version)}</small><br><code>${identifier(port.contractId)}</code></li>`; }).join("") : `<li class="quiet">${p.type === "sourceAligned" ? "No input product declared. Source-aligned ports begin at the source system." : "No input product declared."}</li>`}</ul></section></div></div>`;
+    }).join("")).join("")}</div><section class="section"><h2>Input ports</h2><ul class="input-list">${p.inputPorts.length ? p.inputPorts.map(port => { const upstream = byId[port.name]; return `<li>${canBrowse(upstream) ? `${chip(upstream)} ${productLink(upstream)}` : "Not visible to you"}<small class="quiet"> · v${esc(port.version)}</small><br><code>${identifier(port.contractId)}</code></li>`; }).join("") : `<li class="quiet">${p.type === "sourceAligned" ? "No input product declared. Source-aligned ports begin at the source system." : "No input product declared."}</li>`}</ul></section></div></div>${renderAgentFeedback(p)}`;
   }
 
   function yaml(value, indent = 0) {
@@ -1542,6 +1549,7 @@
       <div id="yaml-${port.id}" hidden><pre>${esc(yaml(contract))}</pre></div>
       <div class="table-scroll"><table class="contract-table"><thead><tr><th>Property</th><th>Logical type</th><th>Description</th><th>Classification</th><th>Business terms · business glossary</th><th>Quality</th></tr></thead><tbody>${properties.map(prop => `<tr><td><code>${esc(prop.name)}</code>${prop.semanticType ? `<br><small>${prop.semanticType}</small>` : ""}</td><td>${esc(prop.logicalType)}</td><td>${esc(prop.description)}</td><td>${esc(prop.classification)}</td><td>${(prop.authoritativeDefinitions || []).map(def => `<a class="term-link" href="${esc(def.url)}" title="${esc(termId(def))} · Open in business glossary">${esc(termName(def))}</a>`).join("") || `<span class="warning">Group term missing</span>`}</td><td>${propertyQualityCell(results[prop.name])}</td></tr>`).join("")}</tbody></table></div>
       <h3>Quality rules by ODCS dimension</h3><div class="quality-rules">${rules.length ? rules.map(rule => { const result = registry.quality_results[rule.dimension]; return `<div class="rule-row" data-quality-dimension="${rule.dimension}" data-result="${result}"><strong>${esc(rule.dimension)}</strong><span>${esc(rule.description)} <span class="${result === "passed" ? "success" : "critical"}">${icon(result === "passed" ? "check" : "close", true)}${result}</span></span></div>`; }).join("") : `<p class="warning">No quality rules defined.</p>`}</div>
+      ${renderAgentIssues(p, port)}
       <h3>Service level agreement</h3>${contract.slaProperties?.length ? `<div class="contract-facts">${contract.slaProperties.map(property => `<span>${esc(property.property)}: <strong>${esc(property.value)} ${esc(property.unit || "")}</strong></span>`).join("")}</div>` : `<p class="warning">No SLA declared. The product fails Group policy GP-04.</p>`}
       <h3>Terms of use</h3><p class="prose">${esc(termsOfUse(contract))}</p>${renderUsePort(p, port, contract, reqCtrl)}${renderAgentContext(p, port)}</section>`;
     }).join("");
@@ -1604,6 +1612,8 @@
       : `Registry snapshot · refreshed ${data.meta.refreshed_at} · invented figures`;
     const weeklyHtml = p.use.weekly_queries?.length ? `<div class="use-weekly-box" id="use-weekly-queries"><h3>Weekly queries · last 12 weeks</h3>${renderWeeklyChart(p.use.weekly_queries, {unit: "count", wide: true, label: "Queries per week", ariaLabel: `Weekly queries for ${p.name}`})}</div>` : "";
     const prodConsumers = consumersForProduct(p);
+    const agentConsumers = approvedAgentWrites(p.id, "consumer_registration");
+    const consumerCount = prodConsumers.length + agentConsumers.length;
     const consumerRows = prodConsumers.map(c => {
       const readsHere = c.reads.filter(r => r.product === p.id);
       const portsCell = readsHere.map(r => {
@@ -1621,8 +1631,11 @@
           : esc(outputToLabel(c.output_to));
       const dueSoon = isReviewDueSoon(c.review_date);
       return `<tr data-consumer-row="${esc(c.id)}"><th scope="row">${esc(c.name)}<br><small class="quiet"><code>${esc(c.service_principal)}</code> · ${esc(platformLabel(c.platform))}</small></th><td>${esc(c.kind)}</td><td><code>${esc(c.owner_group)}</code><br><small class="quiet">${esc(bus[c.bu]?.name || c.bu)}</small></td><td>${portsCell}</td><td>${outputCell}</td><td><time>${esc(c.review_date)}</time>${dueSoon ? `<br><small class="warning">Due within 30 days</small>` : ""}</td><td><span class="${c.status === "active" ? "success" : "warning"}">${esc(c.status)}</span></td></tr>`;
+    }).join("") + agentConsumers.map(write => {
+      const port = p.outputPorts.find(pt => pt.id === write.port_id), consumer = write.payload;
+      return `<tr data-agent-consumer="${esc(write.id)}"><th scope="row">${esc(consumer.consumer_name)}<p class="quiet">${esc(consumer.purpose)}</p></th><td>Agent</td><td>${consumer.service_principal ? `<code>${esc(consumer.service_principal)}</code>` : "Service principal not given"}<br><small>${agentSource(write)}</small></td><td>${esc(port?.name || write.port_id)}</td><td>${esc(write.payload.output_description || "Not specified")}</td><td>Not scheduled</td><td>Approved</td></tr>`;
     }).join("");
-    const consumersSection = `<section class="section" id="use-consumers" aria-labelledby="use-consumers-title"><h2 id="use-consumers-title">Consumers${prodConsumers.length ? ` (${prodConsumers.length})` : ""}</h2>${prodConsumers.length ? `<div class="table-scroll"><table class="consumers-table"><thead><tr><th>Name</th><th>Kind</th><th>Owner</th><th>Ports read</th><th>Output</th><th>Review date</th><th>Status</th></tr></thead><tbody>${consumerRows}</tbody></table></div>` : `<p class="quiet">No registered services read this product yet.</p>`}${isOwner(p) ? `<div class="panel-actions"><button type="button" data-action="register-service" data-product="${esc(p.id)}">Register a service</button></div>` : ""}<p class="panel-note">Consumers are recorded as YAML entries in Git next to the products. Access requests still go through the access management system.</p></section>`;
+    const consumersSection = `<section class="section" id="use-consumers" aria-labelledby="use-consumers-title"><h2 id="use-consumers-title">Consumers${consumerCount ? ` (${consumerCount})` : ""}</h2>${agentActionMessage()}${agentLoadNote() || ""}${consumerCount ? `<div class="table-scroll"><table class="consumers-table"><thead><tr><th>Name</th><th>Kind</th><th>Owner</th><th>Ports read</th><th>Output</th><th>Review date</th><th>Status</th></tr></thead><tbody>${consumerRows}</tbody></table></div>` : `<p class="quiet">No registered services read this product yet.</p>`}${isOwner(p) ? `<div class="panel-actions"><button type="button" data-action="register-service" data-product="${esc(p.id)}">Register a service</button></div>` : ""}<p class="panel-note">Consumers are recorded as YAML entries in Git next to the products. Access requests still go through the access management system.</p><p class="panel-note">Agent registrations appear after the named person approves them in My tasks. Registration grants no data access.</p></section>`;
     return `<div class="product-columns"><section><h2 style="font-size:var(--lead);margin-bottom:14px">Reader groups by BU</h2><table><thead><tr><th>BU</th><th class="number">Reader groups</th><th>Relationship</th></tr></thead><tbody>${readers.map(([id, count]) => `<tr><th scope="row">${bus[id].name}</th><td class="number">${count}</td><td>${id === p.tenant ? "Producing BU" : "Cross-BU consumer"}</td></tr>`).join("")}</tbody></table><p class="panel-note">Counts by group and BU. No person is shown.</p></section><section><h2 style="font-size:var(--lead);margin-bottom:14px">Use and cost</h2><table><tbody><tr><th>Cross-BU reads · last 30 days</th><td class="number">${fmt(p.use.cross_bu_reads_30d)}</td></tr><tr><th>Queries · last 30 days</th><td class="number">${fmt(p.use.queries_30d)}</td></tr>${p.status !== "draft" && p.use.requests_30d !== undefined ? `<tr><th>Access requests · last 30 days</th><td class="number">${fmt(p.use.requests_30d)} <span class="quiet">(from the access management system)</span></td></tr>` : ""}<tr><th>Cost · November 2026</th><td class="number">EUR ${p.use.cost_eur_month.toFixed(2)}</td></tr><tr><th>Reader BUs</th><td class="number">${readers.length}</td></tr></tbody></table>${weeklyHtml}<p class="panel-note">${useNote}</p><section class="section"><h2>Use cases</h2>${p.use.use_cases.map(name => `<span class="use-case">${esc(name)}</span>`).join("")}</section></section></div>${consumersSection}`;
   }
 
@@ -2064,13 +2077,101 @@
     <h2>What needs real material</h2><ul><li>The BU and product registry, its browse groups and regional boundaries.</li><li>Versioned ODPS specs, ODCS 3.2.0 contracts and business glossary links.</li><li>Quality runs, SLA history, group counts, costs and observed lineage.</li><li>Workbench links, the Genie Agent, product repositories and access management destinations.</li><li>Entra ID sign-in, user authorisation and an embedded AI/BI dashboard.</li></ul><h2>Trying the error state</h2><p>The sample product <a href="#/product/legal_matter_aggregates">Legal matter aggregates</a> has no request destination. Open its request panel to see the simulated access management routing error.</p><div class="about-links"><a class="button-link" href="architecture.html" target="_blank" rel="noopener">View the architecture ${icon("external", true)}</a><a class="button-link" href="#/product/motor_claims_notification">Open the flagship product ${icon("arrow", true)}</a></div><h2>Keyboard</h2><p>Press / to search, use arrow keys to move between aisles, Enter to filter the directory, and Esc to clear the aisle or close a panel. Open a product from the directory. Product tabs support Left, Right, Home and End.</p></div>`;
   }
 
+  function agentLoadNote() {
+    if (!agentUi.available) return `<p class="panel-note" data-agent-offline>Agent approvals are available when served by the app. Open the app to review writes.</p>`;
+    if (agentUi.loading || !agentUi.loaded) return agentUi.error
+      ? `<p class="agent-api-note" role="alert">${esc(agentUi.error)} <button type="button" data-agent-retry>Try again</button></p>`
+      : `<p class="panel-note" data-agent-loading role="status">Loading agent approvals…</p>`;
+    return "";
+  }
+
+  const agentActionMessage = () => `<p class="agent-api-note" data-agent-message role="alert" tabindex="-1" hidden></p>`;
+  const agentSource = write => `via ${esc(write.source_client || "MCP client")}`;
+  const agentAttribution = write => `${agentSource(write)} for ${esc(write.on_behalf_of_label || write.on_behalf_of)}`;
+  const agentWriteKind = write => ({feedback: {feedback: "Feedback", usage_note: "Usage note", question: "Question"}[write.payload.kind] || "Feedback", data_issue: "Data issue", consumer_registration: "Consumer registration"}[write.kind]);
+  const approvedAgentWrites = (productId, kind) => agentUi.writes.filter(w => w.status === "approved" && w.product_id === productId && w.kind === kind);
+  function agentTarget(write) {
+    const p = byId[write.product_id], port = p?.outputPorts.find(pt => pt.id === write.port_id);
+    return `<a href="#/product/${encodeURIComponent(write.product_id)}" data-task-tab="${write.kind === "feedback" ? "Overview" : write.kind === "data_issue" ? "Ports and contracts" : "Use"}">${esc(p?.name || write.product_id)}${write.port_id ? ` / ${esc(port?.name || write.port_id)}` : ""}</a>`;
+  }
+
+  function agentPayload(write) {
+    const p = write.payload;
+    if (write.kind === "consumer_registration") return `<p class="agent-write-text"><strong>${esc(p.consumer_name)}</strong>: ${esc(p.purpose)}</p>${p.service_principal ? `<p class="quiet">Service principal <code>${esc(p.service_principal)}</code></p>` : ""}${p.output_description ? `<p class="quiet">Output: ${esc(p.output_description)}</p>` : ""}`;
+    return `<p class="agent-write-text">${esc(p.message || p.summary)}</p>${p.rule_id ? `<p class="quiet">Rule <code>${esc(p.rule_id)}</code></p>` : ""}${p.sample_evidence ? `<pre tabindex="0" aria-label="Sample evidence">${esc(p.sample_evidence)}</pre>` : ""}${p.output_description ? `<p class="quiet">Output: ${esc(p.output_description)}</p>` : ""}`;
+  }
+
+  function renderAgentApprovals() {
+    const note = agentLoadNote(), pending = agentUi.writes.filter(w => w.status === "pending");
+    const triage = agentUi.writes.filter(w => w.status === "approved" && w.kind === "data_issue" && w.owner_triage);
+    return `<section class="section agent-approvals" aria-labelledby="agent-approvals-title"><h2 id="agent-approvals-title" tabindex="-1">Agent approvals</h2>${agentActionMessage()}${note || `<p class="panel-note">MCP clients propose these writes on your behalf. Only you can approve or reject them. Approval grants no data access.</p>${pending.length ? `<ul class="agent-write-list">${pending.map(write => `<li data-agent-approval="${esc(write.id)}"><div><h3>${esc(agentWriteKind(write))}</h3><p class="quiet">${agentAttribution(write)}</p><p>${agentTarget(write)}</p>${agentPayload(write)}</div><div class="agent-decision"><label class="field">Decision note (optional)<input name="decision_note" maxlength="2000"></label><div class="panel-actions"><button type="button" class="primary" data-agent-decision="approve" data-write-id="${esc(write.id)}">Approve</button><button type="button" data-agent-decision="reject" data-write-id="${esc(write.id)}">Reject</button></div></div></li>`).join("")}</ul>` : `<p class="quiet">No agent writes are waiting for your approval.</p>`}`}</section>${!note && triage.length ? `<section class="section" aria-labelledby="agent-triage-title"><h2 id="agent-triage-title">Data issues for owner triage</h2><ul class="agent-write-list">${triage.map(write => `<li data-agent-triage="${esc(write.id)}"><div><h3>${agentTarget(write)}</h3><p class="quiet">${agentAttribution(write)}</p>${agentPayload(write)}</div><span class="agent-status">Approved · needs triage</span></li>`).join("")}</ul></section>` : ""}`;
+  }
+
+  function renderAgentFeedback(p) {
+    const note = agentLoadNote(), writes = approvedAgentWrites(p.id, "feedback");
+    return `<section class="section" aria-labelledby="agent-notes-title"><h2 id="agent-notes-title" tabindex="-1">Notes and feedback</h2>${agentActionMessage()}${note || (writes.length ? `<ul class="agent-write-list">${writes.map(write => `<li data-agent-feedback="${esc(write.id)}"><div><h3>${esc(agentWriteKind(write))}</h3><p class="quiet">${agentAttribution(write)}${write.port_id ? ` · ${esc(p.outputPorts.find(port => port.id === write.port_id)?.name || write.port_id)}` : ""}</p>${agentPayload(write)}</div>${write.can_hide ? `<button type="button" data-agent-decision="hide" data-write-id="${esc(write.id)}">Hide</button>` : ""}</li>`).join("")}</ul>` : `<p class="quiet">No approved notes or feedback yet.</p>`)}</section>`;
+  }
+
+  function renderAgentIssues(p, port) {
+    const writes = approvedAgentWrites(p.id, "data_issue").filter(w => w.port_id === port.id);
+    return writes.length ? `<section class="section"><h3>Agent-reported data issues</h3>${agentActionMessage()}<ul class="agent-write-list">${writes.map(write => `<li data-agent-issue="${esc(write.id)}"><div><p class="quiet">${agentAttribution(write)}</p>${agentPayload(write)}</div></li>`).join("")}</ul></section>` : "";
+  }
+
+  async function agentRequest(path, body) {
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`api/${path}`, {method: body === undefined ? "GET" : "POST", cache: "no-store", credentials: "same-origin", signal: controller.signal,
+        ...(body === undefined ? {} : {headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})});
+      const result = await response.json();
+      if (!response.ok) throw Error(typeof result.detail === "string" ? result.detail : "Check the form fields and try again.");
+      return result;
+    } finally { clearTimeout(timer); }
+  }
+
+  function refreshAgentSurface() {
+    const [route, id] = location.hash.replace(/^#\/?/, "").split("/");
+    if (route === "tasks") renderTasks();
+    else if (route === "product" && byId[id] && ["Overview", "Ports and contracts", "Use"].includes(state.tab)) {
+      const content = document.querySelector("#product-content");
+      if (content) content.innerHTML = productTab(byId[id]);
+    }
+  }
+
+  async function loadAgentData() {
+    if (!agentUi.available || agentUi.loading) return false;
+    agentUi.loading = true; agentUi.loaded = false; agentUi.error = ""; agentUi.writes = [];
+    refreshAgentSurface();
+    try {
+      const result = await agentRequest("agent-writes");
+      if (!Array.isArray(result.writes)) throw Error("The app returned an incomplete response.");
+      agentUi.writes = result.writes; agentUi.loaded = true;
+    } catch (error) {
+      agentUi.error = `Agent data could not be loaded. ${error.name === "AbortError" ? "The request timed out." : error.message}`;
+    } finally { agentUi.loading = false; refreshAgentSurface(); }
+    return agentUi.loaded;
+  }
+
+  async function performAgentAction(button, path, body, message, focusId) {
+    if (agentUi.busy || agentUi.loading) return;
+    agentUi.busy = true; button.disabled = true; button.setAttribute("aria-busy", "true");
+    try {
+      await agentRequest(path, body);
+      const refreshed = await loadAgentData();
+      toast(refreshed ? message : `${message} Refresh agent data to see the result.`);
+      document.getElementById(focusId)?.focus({preventScroll: true});
+    } catch (error) {
+      const note = document.querySelector("[data-agent-message]");
+      if (note) { note.textContent = `The change was not saved. ${error.name === "AbortError" ? "The request timed out. Check its status before trying again." : error.message}`; note.hidden = false; note.focus(); }
+    } finally { agentUi.busy = false; button.disabled = false; button.removeAttribute("aria-busy"); }
+  }
+
   function renderTasks() {
     const mine = (data.tasks || []).filter(task => data.meta.user.groups.includes(task.group));
     const filtered = state.taskKind === "all" ? mine : mine.filter(task => task.kind === state.taskKind);
     const kindButtons = [["all", `All (${mine.length})`], ...Object.entries(taskKindNames).map(([key, label]) => [key, `${label} (${mine.filter(t => t.kind === key).length})`])];
     main.innerHTML = `<div class="page-heading"><div><h1>My tasks</h1><p>Actions from the registry and Git for your groups (${esc(data.meta.user.groups.join(", "))}).</p></div><span class="quiet">${mine.length} open</span></div>
     <p class="summary-line">Access requests to approve live in the access management system. <a href="https://access.example/requests" target="_blank" rel="noopener">Open access management approvals ${icon("external", true)}</a><span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p>
-    <div class="task-filters" role="group" aria-label="Filter tasks by kind">${kindButtons.map(([key, label]) => `<button class="filter-chip" data-task-kind="${key}" aria-pressed="${state.taskKind === key}">${esc(label)}</button>`).join("")}</div>
+    ${renderAgentApprovals()}<h2 class="section-heading agent-registry-heading">Registry and repository tasks</h2><div class="task-filters" role="group" aria-label="Filter tasks by kind">${kindButtons.map(([key, label]) => `<button class="filter-chip" data-task-kind="${key}" aria-pressed="${state.taskKind === key}">${esc(label)}</button>`).join("")}</div>
     ${filtered.length ? `<div class="table-scroll"><table class="tasks-table"><caption class="sr-only">Open tasks for your groups</caption><thead><tr><th>Kind</th><th>Product</th><th>What to do</th><th>Due or age</th><th>Action</th></tr></thead><tbody>${filtered.map(task => {
       const p = byId[task.product];
       const link = task.external
@@ -3235,6 +3336,7 @@
     main.classList.toggle("group-view", name === "group");
     document.title = `${name === "product" ? byId[id]?.name || "Product" : {mine: "My products", kpis: "Marketplace KPIs", find: "Find", group: "Group view", bu: "My BU", graph: "Product graph", governance: "Governance", guide: "Guide", about: "About", tasks: "My tasks", requests: "My requests"}[name]} · Data Marketplace`;
     routes[name](id);
+    if (["tasks", "product"].includes(name)) loadAgentData();
     main.scrollTop = 0;
     window.scrollTo(0, 0);
   }
@@ -3261,6 +3363,12 @@
     if (state.personaOpen && !event.target.closest("#persona-picker")) closePersonaPicker(false);
     const target = event.target.closest("button, a, [data-row], [data-scope-option], [data-persona-option], [data-kpi-row]");
     if (!target || target.disabled) return;
+    if (target.hasAttribute("data-agent-retry")) { loadAgentData(); return; }
+    if (target.hasAttribute("data-agent-decision")) {
+      const action = target.dataset.agentDecision, note = target.closest("[data-agent-approval]")?.querySelector('[name="decision_note"]')?.value;
+      performAgentAction(target, `agent-writes/${encodeURIComponent(target.dataset.writeId)}/${action}`, note ? {note} : {},
+        {approve: "Write approved.", reject: "Write rejected.", hide: "Feedback hidden."}[action], action === "hide" ? "agent-notes-title" : "agent-approvals-title"); return;
+    }
     if (target.id === "scope-trigger") { state.scopeOpen ? closeScopePicker(true) : openScopePicker(); return; }
     if (target.hasAttribute("data-scope-option")) { selectScope(target.dataset.scopeOption); return; }
     if (target.id === "persona-trigger") { state.personaOpen ? closePersonaPicker(true) : openPersonaPicker(); return; }

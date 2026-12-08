@@ -32,12 +32,15 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Protocol
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -176,9 +179,14 @@ def build_context_pack(data: dict, product_id: str, port_id: str) -> dict:
     def query():
         if documented_query:
             return documented_query
+        columns = schema[0]["properties"] if schema else []
+        if kind == "model" and location:
+            inputs = ", ".join("'" + p["name"].replace("'", "''") + "', `" +
+                               p["name"].replace("`", "``") + "`" for p in columns)
+            argument = f"named_struct({inputs})" if columns else "input_data"
+            return "SELECT ai_query('" + location.replace("'", "''") + f"', {argument}) AS prediction"
         if kind not in {"table", "view", "metric_view"} or not location:
             return None
-        columns = schema[0]["properties"] if schema else []
         if not columns:
             return None
         mark = '"' if platform in {"snowflake", "postgres"} else "`"
@@ -502,6 +510,7 @@ class LakebaseStore:
 
     kind = "lakebase"
     _TOKEN_TTL = 45 * 60
+    _schema = _SCHEMA
 
     def __init__(self, endpoint: str, pool: Any | None = None) -> None:
         self._endpoint = endpoint
@@ -560,7 +569,7 @@ class LakebaseStore:
             if self._ready:
                 return
             with connection.cursor() as cursor:
-                for statement in _SCHEMA:
+                for statement in self._schema:
                     cursor.execute(statement)
             connection.commit()
             self._ready = True
@@ -638,6 +647,168 @@ def make_store() -> Store:
     return MemoryStore()
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def agent_clock() -> float:
+    return time.monotonic()
+
+
+def _decide_agent_write(write: dict, caller: str, status: str, note: str | None, can_hide: bool) -> dict:
+    if caller != write["on_behalf_of"] and not (status == "hidden" and can_hide):
+        raise HTTPException(403, "Only the named person may decide this write")
+    if status == "hidden":
+        if write["status"] != "approved" or write["kind"] != "feedback":
+            raise HTTPException(409, "Only approved feedback can be hidden")
+    elif write["status"] != "pending":
+        raise HTTPException(409, "Write is no longer pending")
+    return {**write, "status": status, "decided_at": utc_now().isoformat(), "decided_by": caller,
+            "decision_note": write["decision_note"] if status == "hidden" else note}
+
+
+class AgentStore(Protocol):
+    kind: str
+
+    def list_writes(self) -> list[dict]: ...
+    def get_write(self, write_id: str) -> dict | None: ...
+    def create_write(self, write: dict) -> None: ...
+    def decide_write(self, write_id: str, caller: str, status: str, note: str | None = None,
+                     can_hide: bool = False) -> dict: ...
+
+
+class MemoryAgentStore:
+    kind = "memory"
+
+    def __init__(self) -> None:
+        self._writes: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def list_writes(self) -> list[dict]:
+        with self._lock:
+            return deepcopy(list(self._writes.values()))
+
+    def get_write(self, write_id: str) -> dict | None:
+        with self._lock:
+            return deepcopy(self._writes.get(write_id))
+
+    def create_write(self, write: dict) -> None:
+        with self._lock:
+            if write["id"] in self._writes:
+                raise HTTPException(409, "Id already exists")
+            self._writes[write["id"]] = deepcopy(write)
+
+    def decide_write(self, write_id: str, caller: str, status: str, note: str | None = None,
+                     can_hide: bool = False) -> dict:
+        with self._lock:
+            write = self._writes.get(write_id)
+            if write is None:
+                raise HTTPException(404, "Unknown write")
+            decided = _decide_agent_write(write, caller, status, note, can_hide)
+            self._writes[write_id] = decided
+            return deepcopy(decided)
+
+
+_AGENT_SCHEMA = (
+    "CREATE SCHEMA IF NOT EXISTS marketplace",
+    """CREATE TABLE IF NOT EXISTS marketplace.agent_writes (
+        id TEXT PRIMARY KEY, record JSONB NOT NULL)""",
+    "ALTER TABLE marketplace.agent_writes DROP COLUMN IF EXISTS agent_id, DROP COLUMN IF EXISTS grant_id",
+)
+
+
+class LakebaseAgentStore(LakebaseStore):
+    """Write records use the state store's lazy pool, OAuth refresh and schema-lock pattern.
+
+    JSONB retains the same records as the memory store. Only this app accesses
+    this table; the REST/MCP boundary applies person and catalogue visibility.
+    A row lock makes concurrent approvals, rejections and hides atomic.
+    """
+
+    _schema = _AGENT_SCHEMA
+
+    @staticmethod
+    def _get(cursor: Any, write_id: str, *, lock: bool = False) -> dict | None:
+        cursor.execute("SELECT record FROM marketplace.agent_writes WHERE id = %s" +
+                       (" FOR UPDATE" if lock else ""), (write_id,))
+        rows = cursor.fetchall()
+        return _json_value(rows[0][0], {}) if rows else None
+
+    def list_writes(self) -> list[dict]:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT record FROM marketplace.agent_writes ORDER BY id")
+            return [_json_value(row[0], {}) for row in cursor.fetchall()]
+
+    def get_write(self, write_id: str) -> dict | None:
+        with self._connection() as connection, connection.cursor() as cursor:
+            return self._get(cursor, write_id)
+
+    def create_write(self, write: dict) -> None:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute("INSERT INTO marketplace.agent_writes (id, record) VALUES (%s, %s::jsonb) "
+                           "ON CONFLICT (id) DO NOTHING RETURNING id", (write["id"], json.dumps(write)))
+            if not cursor.fetchall():
+                raise HTTPException(409, "Id already exists")
+            connection.commit()
+
+    def decide_write(self, write_id: str, caller: str, status: str, note: str | None = None,
+                     can_hide: bool = False) -> dict:
+        with self._connection() as connection, connection.cursor() as cursor:
+            write = self._get(cursor, write_id, lock=True)
+            if write is None:
+                raise HTTPException(404, "Unknown write")
+            decided = _decide_agent_write(write, caller, status, note, can_hide)
+            cursor.execute("UPDATE marketplace.agent_writes SET record = %s::jsonb WHERE id = %s",
+                           (json.dumps(decided), write_id))
+            connection.commit()
+            return decided
+
+
+def make_agent_store() -> AgentStore:
+    endpoint = os.getenv("MKT_POSTGRES_ENDPOINT")
+    return LakebaseAgentStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryAgentStore()
+
+
+class AgentRateLimiter:
+    """Per-caller calls per minute and per-caller writes per day."""
+
+    def __init__(self) -> None:
+        self._rpm = int(os.getenv("MKT_AGENT_RPM", "60"))
+        self._daily = int(os.getenv("MKT_AGENT_WRITES_PER_DAY", "50"))
+        if self._rpm < 0 or self._daily < 0:
+            raise ValueError("Agent rate limits must be non-negative")
+        self._calls: dict[str, deque] = {}
+        self._writes: dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def _prune(self, now: float) -> None:
+        # Drop inactive keys too, so completed users do not accumulate.
+        for buckets, window in ((self._calls, 60), (self._writes, 86400)):
+            for key in list(buckets):
+                while buckets[key] and buckets[key][0] <= now - window:
+                    buckets[key].popleft()
+                if not buckets[key]:
+                    del buckets[key]
+
+    def check_caller(self, caller: str) -> None:
+        with self._lock:
+            now = agent_clock()
+            self._prune(now)
+            calls = self._calls.setdefault(caller, deque(maxlen=self._rpm + 1))
+            calls.append(now)
+            if len(calls) > self._rpm:
+                raise ToolError("Rate limit exceeded: calls per minute")
+
+    def check_write(self, caller: str) -> None:
+        with self._lock:
+            now = agent_clock()
+            self._prune(now)
+            writes = self._writes.setdefault(caller, deque(maxlen=self._daily + 1))
+            writes.append(now)
+            if len(writes) > self._daily:
+                raise ToolError("Rate limit exceeded: daily writes")
+
+
 def _make_user_client(token: str) -> Any:
     from databricks.sdk import WorkspaceClient
     from databricks.sdk.config import Config
@@ -650,32 +821,87 @@ class Value(BaseModel):
     value: str
 
 
-def _make_agent_server(catalogue_data: Callable, user_of: Callable, record_call: Callable) -> MCPServer:
+class AgentDecisionInput(BaseModel):
+    model_config = {"extra": "forbid"}
+    note: str | None = None
+
+
+MCP_INSTRUCTIONS = (
+    "Live source of truth for data products, ODPS and ODCS contracts, schemas, business terms, "
+    "metric formulas, usage limitations, quality results, lineage, and access paths. "
+    "Before writing SQL or answering questions about a data product, call search_products and "
+    "get_context_pack (or get_product, get_quality, get_graph) so you use its published purpose, "
+    "limitations, formulas, approved code values, and join hints instead of guessing from table names. "
+    "Write tools propose changes for the signed-in person to approve in My tasks (#/tasks) and grant no data access."
+)
+
+
+class _McpCompatMiddleware:
+    """Accept /mcp/ and UC HTTP proxy requests that omit text/event-stream from Accept."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("path") in {"/mcp", "/mcp/"}:
+            headers = list(scope.get("headers") or [])
+            accept = next((v for k, v in headers if k.lower() == b"accept"), b"")
+            if b"text/event-stream" not in accept.lower():
+                headers = [(k, v) for k, v in headers if k.lower() != b"accept"]
+                headers.append((b"accept", b"application/json, text/event-stream"))
+            scope = {**scope, "path": "/mcp", "headers": headers}
+            if "raw_path" in scope:
+                scope["raw_path"] = b"/mcp"
+        await self.app(scope, receive, send)
+
+
+def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_of: Callable, record_call: Callable,
+                        agent_store: AgentStore) -> MCPServer:
+    call_audit: ContextVar[dict] = ContextVar("agent_call_audit")
+    limiter = AgentRateLimiter()
+
+    def deny(message: str):
+        call_audit.get()["outcome"] = "denied"
+        raise ToolError(message)
+
     class AuditedMCP(MCPServer):
         async def call_tool(self, name: str, arguments: dict[str, Any], context: Context):
             started, caller, count = time.perf_counter(), "unidentified", 0
+            metadata = {"write_id": None, "outcome": "error"}
+            audit_token = call_audit.set(metadata)
             try:
                 caller = user_of(context.request_context.request)
+                try:
+                    limiter.check_caller(caller)
+                except ToolError:
+                    metadata["outcome"] = "rate_limited"
+                    raise
                 result = await super().call_tool(name, arguments, context)
-                # All nine tools have a dict output schema. Use compact JSON for the
+                # All tools have a dict output schema. Use compact JSON for the
                 # text twin too, so a context pack respects its byte budget on MCP.
                 payload = result.structured_content
                 count = next((len(payload[key]) for key in ("products", "domains", "terms", "nodes", "ports")
                               if isinstance(payload.get(key), list)), 1)
+                metadata["outcome"] = "ok"
                 return CallToolResult(content=[TextContent(type="text", text=json.dumps(
                     payload, ensure_ascii=False, separators=(",", ":")))], structured_content=payload)
+            except HTTPException as error:
+                metadata["outcome"] = "denied" if error.status_code < 500 else "error"
+                raise ToolError(str(error.detail)) from error
             finally:
                 record_call({
                     "time": datetime.now(UTC).isoformat(), "caller": caller, "tool": name,
                     "argument_hash": hashlib.sha256(json.dumps(arguments, ensure_ascii=False, sort_keys=True,
                         separators=(",", ":")).encode()).hexdigest(),
                     "result_count": count, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    **metadata,
                 })
+                call_audit.reset(audit_token)
 
     # Apps terminates OAuth and supplies the trusted identity/token headers.
     # Stateless transport reads those headers again on every call, including after
     # a caller switch. The ASGI route shares the parent FastAPI lifespan.
-    agent = AuditedMCP("Data Marketplace")
+    agent = AuditedMCP("Data Marketplace", instructions=MCP_INSTRUCTIONS)
     def read_tool():
         return agent.tool(annotations=ToolAnnotations(
             read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
@@ -842,14 +1068,95 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, record_call:
                 collect(contract_of(current, product["spec"]["id"], port["id"])["doc"])
         return {"terms": [terms[url] for url in sorted(terms)]}
 
+    @read_tool()
+    async def get_write_status(write_id: str, ctx: Context) -> dict[str, Any]:
+        """Read a write made on behalf of the signed-in person. Other people's writes are not discoverable."""
+        write = await run_in_threadpool(agent_store.get_write, write_id)
+        if write is None or write["on_behalf_of"] != user_of(ctx.request_context.request):
+            deny("Unknown write")
+        return write
+
+    def write_tool():
+        return agent.tool(annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False))
+
+    async def submit_write(ctx, client_name, product_id, port_id, kind, payload):
+        current = await snapshot(ctx)
+        product = next((p for p in current["products"] if p["spec"]["id"] == product_id), None)
+        if product is None or (port_id is not None and port_id not in {p["id"] for p in product["spec"].get("outputPorts", [])}):
+            deny("Unknown product or output port")
+        caller = user_of(ctx.request_context.request)
+        try:
+            limiter.check_write(caller)
+        except ToolError:
+            call_audit.get()["outcome"] = "rate_limited"
+            raise
+        client_info = getattr(getattr(ctx.session, "client_params", None), "client_info", None)
+        source_client = ((client_name or "").strip() or (getattr(client_info, "name", None) or "").strip() or "MCP client")[:120]
+        write = {"id": uuid4().hex, "kind": kind, "status": "pending", "source_client": source_client,
+                 "on_behalf_of": caller, "on_behalf_of_label": user_label_of(ctx.request_context.request),
+                 "product_id": product_id, "port_id": port_id, "payload": payload, "created_at": utc_now().isoformat(), "decided_at": None, "decided_by": None, "decision_note": None}
+        try:
+            await run_in_threadpool(agent_store.create_write, write)
+        except HTTPException as error:
+            deny(str(error.detail))
+        call_audit.get()["write_id"] = write["id"]
+        return {"write_id": write["id"], "status": "pending", "approval_required": True, "on_behalf_of": caller,
+                "on_behalf_of_label": write["on_behalf_of_label"], "source_client": source_client, "approval_url": "#/tasks"}
+
+    @write_tool()
+    async def post_feedback(product_id: str, kind: str, message: Annotated[str, Field(min_length=1, max_length=2000)],
+                            ctx: Context, port_id: str | None = None,
+                            client_name: Annotated[str | None, Field(max_length=120)] = None) -> dict[str, Any]:
+        """Propose feedback, a usage note or a question. The signed-in person must approve it in My tasks."""
+        if kind not in {"feedback", "usage_note", "question"} or not message.strip():
+            deny("Feedback requires kind feedback, usage_note or question and a non-empty message")
+        return await submit_write(ctx, client_name, product_id, port_id, "feedback", {"kind": kind, "message": message})
+
+    @write_tool()
+    async def report_data_issue(product_id: str, port_id: str,
+                                summary: Annotated[str, Field(min_length=1, max_length=2000)], ctx: Context,
+                                rule_id: str | None = None,
+                                sample_evidence: Annotated[str | None, Field(max_length=1000)] = None,
+                                client_name: Annotated[str | None, Field(max_length=120)] = None) -> dict[str, Any]:
+        """Propose a port data issue without personal data or credentials. Requires the person's approval in My tasks."""
+        if not summary.strip() or not port_id.strip():
+            deny("An issue requires a port and a non-empty summary")
+        if sample_evidence and re.search(
+            r"\S+@[\w.\[\]:-]+|\bbearer\s+\S+|"
+            r"\b(?:api[_ -]?key|(?:access[_ -]?|refresh[_ -]?)?token|(?:client[_ -]?)?secret(?:[_ -]?key)?)"
+            r"['\"]?\s*[:=]\s*['\"]?\S+|\bdapi[a-z0-9]{16,}|"
+            r"\bsk-[a-z0-9_-]{16,}|\bgh[pousr]_[a-z0-9]{20,}|\bgithub_pat_[a-z0-9_]{20,}|"
+            r"\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+", sample_evidence, re.IGNORECASE
+        ):
+            deny("Sample evidence must not contain email addresses or credentials")
+        return await submit_write(ctx, client_name, product_id, port_id, "data_issue",
+                                  {"summary": summary, "rule_id": rule_id, "sample_evidence": sample_evidence})
+
+    @write_tool()
+    async def register_agent_consumer(product_id: str, port_id: str,
+                                      consumer_name: Annotated[str, Field(min_length=1, max_length=120)],
+                                      purpose: Annotated[str, Field(min_length=1, max_length=1000)], ctx: Context,
+                                      service_principal: Annotated[str | None, Field(max_length=200)] = None,
+                                      output_description: Annotated[str | None, Field(max_length=1000)] = None,
+                                      client_name: Annotated[str | None, Field(max_length=120)] = None) -> dict[str, Any]:
+        """Record an external agent as a consumer of a port. The person approves in My tasks; no data access is granted."""
+        if not consumer_name.strip() or not purpose.strip() or not port_id.strip():
+            deny("A consumer registration requires a port, a consumer name and a non-empty purpose")
+        return await submit_write(ctx, client_name, product_id, port_id, "consumer_registration",
+                                  {"consumer_name": consumer_name, "service_principal": service_principal,
+                                   "purpose": purpose, "output_description": output_description})
+
     return agent
 
 
 def create_app(
     store: Store | None = None,
     user_client: Callable[[str], Any] | None = None,
+    agent_store: AgentStore | None = None,
 ) -> FastAPI:
     resolved_store = store or make_store()
+    resolved_agent_store = agent_store if agent_store is not None else make_agent_store()
     make_user_client = user_client or _make_user_client
 
     @asynccontextmanager
@@ -858,12 +1165,14 @@ def create_app(
             try:
                 yield
             finally:
-                close = getattr(_app.state.store, "close", None)
-                if callable(close):
-                    close()
+                for backing in (_app.state.store, _app.state.agent_store):
+                    close = getattr(backing, "close", None)
+                    if callable(close):
+                        close()
 
     app = FastAPI(title="Data Marketplace prototype", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.store = resolved_store
+    app.state.agent_store = resolved_agent_store
     registry_mode = os.getenv("MKT_DATA_SOURCE") == "registry"
     registry_schema = os.getenv("MKT_REGISTRY_SCHEMA", "")
     warehouse = os.getenv("DATABRICKS_WAREHOUSE_ID", "")
@@ -886,7 +1195,10 @@ def create_app(
                 return registry_cache[key][1]
         try:
             workspace_client = make_user_client(token)
-            tables = {name: _registry_query(workspace_client, warehouse, registry_schema, name) for name in REGISTRY_TABLES}
+            with ThreadPoolExecutor(max_workers=len(REGISTRY_TABLES)) as executor:
+                reads = {name: executor.submit(_registry_query, workspace_client, warehouse, registry_schema, name)
+                         for name in REGISTRY_TABLES}
+                tables = {name: future.result() for name, future in reads.items()}
         except Exception as error:
             raise HTTPException(503, "Registry unavailable", headers={"Cache-Control": "no-store"}) from error
         with registry_lock:
@@ -943,6 +1255,14 @@ def create_app(
             raise HTTPException(status_code=401, detail="Missing user identity header")
         return LOCAL_USER
 
+    def user_label_of(request: Request) -> str:
+        # Display only: the numeric id from user_of stays the key for every ownership and permission check.
+        for name in ("x-forwarded-email", "x-forwarded-preferred-username"):
+            label = (request.headers.get(name) or "").strip()
+            if label:
+                return label
+        return user_of(request)
+
     audit_entries: deque[dict] = deque(maxlen=500)
     audit_lock = threading.Lock()
 
@@ -951,22 +1271,120 @@ def create_app(
             audit_entries.append(entry)
             print(json.dumps(entry, ensure_ascii=False, separators=(",", ":")), flush=True)
 
-    agent_server = _make_agent_server(catalogue_data, user_of, record_call)
+    agent_server = _make_agent_server(catalogue_data, user_of, user_label_of, record_call, resolved_agent_store)
     app.router.routes.extend(agent_server.streamable_http_app(
         host="0.0.0.0", stateless_http=True, json_response=True, streamable_http_path="/mcp").routes)
 
     @app.middleware("http")
     async def agent_identity(request: Request, call_next):
-        if request.url.path == "/mcp":
+        agent_route = request.url.path in {"/mcp", "/mcp/"} or any(request.url.path == prefix or
+            request.url.path.startswith(prefix + "/") for prefix in
+            ("/api/agent-writes", "/api/agent-audit", "/api/context-pack"))
+        if agent_route:
             try:
                 user_of(request)
             except HTTPException as error:
                 return JSONResponse({"detail": error.detail}, status_code=error.status_code,
                                     headers={"Cache-Control": "no-store"})
-        response = await call_next(request)
-        if request.url.path == "/mcp":
+        try:
+            response = await call_next(request)
+        except Exception:
+            if request.url.path.startswith("/api/agent-writes"):
+                return JSONResponse({"detail": "Agent state unavailable"}, status_code=503,
+                                    headers={"Cache-Control": "no-store"})
+            raise
+        if agent_route:
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    # Registered after agent_identity so it runs outermost: /mcp/ normalizes before identity checks and routing.
+    app.add_middleware(_McpCompatMiddleware)
+
+    def caller_groups(request: Request) -> set[str] | None:
+        # Only the caller's authenticated SDK identity can establish group membership.
+        # Sample persona groups and client-supplied group names are never authority.
+        if not hasattr(request.state, "caller_groups"):
+            request.state.caller_groups = None
+            token = (request.headers.get("x-forwarded-access-token") or "").strip()
+            if token:
+                try:
+                    current_user = make_user_client(token).current_user.me()
+                    request.state.caller_groups = {g.display for g in current_user.groups or [] if g.display}
+                except Exception:  # noqa: BLE001 -- unavailable membership must fail closed
+                    request.state.caller_groups = set()
+        return request.state.caller_groups
+
+    def visible_product(current: dict, product_id: str, port_id: str | None = None) -> dict | None:
+        product = next((p for p in current["products"] if p["spec"]["id"] == product_id), None)
+        if product and (port_id is None or port_id in {p["id"] for p in product["spec"].get("outputPorts", [])}):
+            return product
+        return None
+
+    def owns_product(current: dict, product_id: str, request: Request, caller: str) -> bool:
+        product = visible_product(current, product_id)
+        if product is None:
+            return False
+        team = product["spec"].get("team", {})
+        principals = {team.get("name"), team.get("id")}
+        principals.update(m.get("username") or m.get("id") or m.get("name") for m in team.get("members", [])
+                          if m.get("role") in {"owner", "steward"})
+        if caller in principals:
+            return True
+        groups = caller_groups(request)
+        return bool(groups and (principals & groups))
+
+    @app.get("/api/agent-writes")
+    def agent_writes(request: Request, product_id: str | None = None, status: str | None = None,
+                     include_hidden: bool = False) -> dict:
+        caller = user_of(request)
+        if status is not None and status not in {"pending", "approved", "rejected", "hidden"}:
+            raise HTTPException(400, "Unknown write status")
+        current = catalogue_data(request)
+        found = []
+        for write in resolved_agent_store.list_writes():
+            if write.get("kind") not in {"feedback", "data_issue", "consumer_registration"}:
+                continue
+            if (product_id is not None and write["product_id"] != product_id) or (status is not None and write["status"] != status):
+                continue
+            own = write["on_behalf_of"] == caller
+            state = write["status"]
+            owner = owns_product(current, write["product_id"], request, caller) if state in {"approved", "hidden"} else False
+            if (state in {"pending", "rejected"} and own or
+                state == "approved" and visible_product(current, write["product_id"]) is not None or
+                state == "hidden" and include_hidden and (own or owner)):
+                found.append({**write, "can_hide": (own or owner) and state == "approved" and write["kind"] == "feedback",
+                              "owner_triage": owner and state == "approved" and write["kind"] == "data_issue"})
+        return {"writes": found}
+
+    def write_of(write_id: str) -> dict:
+        write = resolved_agent_store.get_write(write_id)
+        if write is None:
+            raise HTTPException(404, "Unknown write")
+        return write
+
+    def decide_write(write_id: str, request: Request, status: str, body: AgentDecisionInput | None) -> dict:
+        caller, write = user_of(request), write_of(write_id)
+        if write["on_behalf_of"] != caller:
+            raise HTTPException(403, "Only the named person may decide this write")
+        if write["status"] != "pending":
+            raise HTTPException(409, "Write is no longer pending")
+        if status == "approved" and visible_product(catalogue_data(request), write["product_id"], write["port_id"]) is None:
+            raise HTTPException(409, "Product or output port is no longer visible")
+        return resolved_agent_store.decide_write(write_id, caller, status, body.note if body else None)
+
+    @app.post("/api/agent-writes/{write_id}/approve")
+    def approve_agent_write(write_id: str, request: Request, body: AgentDecisionInput | None = None) -> dict:
+        return decide_write(write_id, request, "approved", body)
+
+    @app.post("/api/agent-writes/{write_id}/reject")
+    def reject_agent_write(write_id: str, request: Request, body: AgentDecisionInput | None = None) -> dict:
+        return decide_write(write_id, request, "rejected", body)
+
+    @app.post("/api/agent-writes/{write_id}/hide")
+    def hide_agent_write(write_id: str, request: Request) -> dict:
+        caller, write = user_of(request), write_of(write_id)
+        owner = False if caller == write["on_behalf_of"] else owns_product(catalogue_data(request), write["product_id"], request, caller)
+        return resolved_agent_store.decide_write(write_id, caller, "hidden", can_hide=owner)
 
     @app.get("/api/context-pack/{product_id}/{port_id}")
     def context_pack(product_id: str, port_id: str, request: Request) -> JSONResponse:
@@ -1061,6 +1479,13 @@ def create_app(
         return {"ok": True}
 
     if STATIC.is_dir():
+        @app.get("/")
+        @app.get("/index.html")
+        def app_index() -> Response:
+            text = (STATIC / "index.html").read_text()
+            text = text.replace("</head>", '<meta name="marketplace-app" content="true"></head>', 1)
+            return Response(text, media_type="text/html", headers={"Cache-Control": "no-store"})
+
         app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app
 

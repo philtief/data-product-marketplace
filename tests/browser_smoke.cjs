@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
+const {checkAgentStatic, checkAgentHttp} = require("./agent_smoke.cjs");
 
 const root = path.resolve(__dirname, "..");
 const artifactDir = path.join(__dirname, "artifacts");
@@ -2295,6 +2296,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await captureColdFind(file, errors, external);
     await checkFindViewport(page, visit);
     await checkAgentFeatures(page, visit, noOverflow);
+    await checkAgentStatic(page, visit, noOverflow);
     await checkTask19Features(page, visit, panel, noOverflow);
     await checkTask17Features(page, visit, noOverflow);
     await visit("requests");
@@ -2967,6 +2969,8 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await page.goto(`${httpOrigin}/index.html#/find`);
     await page.waitForFunction(() => document.querySelectorAll("[data-row]").length === 50);
     assert.equal(await page.locator(".hall").count(), 10);
+    await checkAgentStatic(page, async route => { await page.goto(`${httpOrigin}/index.html#/${route}`); await page.waitForFunction(() => document.querySelector("main h1")); }, noOverflow);
+    await checkAgentHttp(page, httpOrigin, root, artifactDir, noOverflow);
     await page.evaluate(() => { localStorage.setItem("mkt.star.motor_claims_notification", "1"); });
     await page.goto(`${httpOrigin}/index.html#/about`);
     await page.waitForFunction(() => document.querySelector("#your-data"));
@@ -2997,6 +3001,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     }
     const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
     fs.writeFileSync(path.join(root, "MANIFEST.json"), JSON.stringify(canonical(build), null, 2) + "\n");
+    console.log("PASS: Task A2: no Agents nav link or #/agents route, per-person approvals with the MCP client shown, owner triage, approved product notes/issues/agent consumers with Hide, keyboard actions, file and HTTP fallback, and phone layouts with zero console errors.");
     console.log("PASS: Task A1: four per-port agent summaries, nine read tool names, /mcp endpoint, JSON parity, keyboard disclosure and JSON scrolling, and phone layouts without overflow.");
     console.log("PASS: Task 23: aisle ring clearance at 1440px and 390px, secondary ink on product/Graph/Parts header metadata, and white/yellow double rings on selected tower tiles, rows and columns with AA contrast.");
     console.log("PASS: Task 22: hall-tint role checks, fresh-context Find captures with zero lit rings on cold load/hover/focus, one selected directory row with full rings and no side bar, and phone Filters disclosure with at least 50% hall-plan share.");

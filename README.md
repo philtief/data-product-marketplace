@@ -73,7 +73,7 @@ The bundle creates a Lakebase project that suspends after five idle minutes. Rev
 
 To show a registry instead of the sample data, deploy in registry mode: the app then reads the registry's Delta tables as the signed-in user through a SQL warehouse. The [server guide](app/README.md) lists the settings.
 
-Agents read the same catalogue through the app's MCP endpoint, `/mcp`: nine read-only tools, including a context pack per output port with its contract, quality results, terms of use and a sample query. They see only what the signed-in user can see, and every call is audited. See [For agents: MCP](app/README.md#for-agents-mcp).
+Agents read and interact with the same catalogue through the app's MCP endpoint, `/mcp`: 13 tools (nine read-only tools including a per-port context pack, `get_write_status`, plus three human-gated writes for feedback, data issues and consumer registration that wait for the signed-in person's approval in My tasks and never grant data access). Server instructions and `/mcp/` compatibility work with Genie One via Unity Gateway MCP Services as well as direct OBO clients. See [For agents: MCP](app/README.md#for-agents-mcp).
 
 ## See it end to end
 
