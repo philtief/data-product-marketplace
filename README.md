@@ -32,6 +32,12 @@ All screens show invented sample data: ten general domains, twelve business unit
 **Global domain products built from parts.** Each business unit's part is checked against the group's part contract: conforms, due or fails.
 ![Parts and conformance](tests/artifacts/parts-conformance.png)
 
+**For agents (`/mcp`).** Every output port exposes a structured context pack (purpose, limitations, schema, quality results, SLA and access path) over Streamable HTTP MCP.
+![For agents context pack](tests/artifacts/for-agents.png)
+
+**Human-in-the-loop agent approvals.** Agent-proposed feedback, data issues and consumer registrations wait for the signed-in person's approval in My tasks and never grant data access.
+![Agent approvals in My tasks](tests/artifacts/agent-approvals.png)
+
 ## What it is
 
 Status: reference implementation with invented data. Products, business units, groups, contracts, usage figures and request outcomes are fictional. The browser demonstrates the workflows; access requests, Git changes, quality results and Genie answers are simulated. The FastAPI server provides identity and per-user state, with an optional Lakebase backend.
@@ -43,6 +49,35 @@ Each output port of a product has its own ODCS contract, quality results and acc
 The app has two personas. A product owner starts on My products, with the failed tests, breaches and reviews that need them first, and finds, requests and changes products from there. The group data office starts on Marketplace KPIs and the Group view, which lays out every business unit against every domain hall.
 
 The sample has 10 general domains and 30 capabilities in five families. Domain products occupy aisle 00; the flagship claims product keeps stand `C1·03·01`.
+
+## AI and agents: MCP, Genie Ontology and OntoBricks
+
+Enterprises already spend years authoring ODPS data products and ODCS contracts. Instead of building a separate agent context layer from scratch, this architecture uses one Git source of truth across two complementary layers in Databricks:
+
+```text
+  Git (ODPS 1.1.0 + ODCS 3.2.0)
+     ├──► CI/CD on merge ──► Unity Catalog & Genie Ontology
+     │                       (tables, metric views, domains, certified tags, PK/FK, Pages)
+     └──► Registry sync  ──► Marketplace /mcp ──► Unity Gateway MCP Service
+                             (live CI/DQ results, cross-platform lineage, access paths, #/tasks writes)
+                                         │
+                                         ▼
+                       Genie One · AI Playground · Coding Agents
+                       (+ optional OntoBricks OWL/SHACL graph on the same contracted ports)
+```
+
+- **Native Unity Catalog and Genie Ontology.** CI/CD compiles stable contract metadata (tables, metric views, domains, certifications and keys) into Unity Catalog so Genie One reads governed semantics natively. Global data products assembled across business units bring harmonized schemas, globally unique IDs and clear domain ownership straight into Genie Ontology.
+- **Live operational context via `/mcp` and Unity Gateway.** The app serves 13 stateless Streamable HTTP MCP tools at `/mcp` (and `/mcp/`, with server-level `instructions` guiding agents to read contracts before querying SQL). Register `/mcp` behind a Unity Gateway MCP Service pinned to the nine read-only tools for shared agents in Genie One and AI Playground, or connect coding agents (Genie Code, Claude Code, Cursor) directly on behalf of the signed-in user (OBO).
+- **Human-gated writes without an agent registry.** MCP is the interface: no agent cards or separate grant layer. Every call runs with the signed-in person's Unity Catalog visibility. Write tools propose changes that wait in **My tasks** (`#/tasks`) with attribution (`via <client> for <user>`), PII/credential guards on issue evidence, owner triage and hide controls, and zero data-access grants.
+- **Optional knowledge graph ([OntoBricks](https://github.com/databrickslabs/ontobricks)).** When a domain needs formal OWL classes, SHACL validation or multi-hop entity traversal, OntoBricks binds directly to the same contracted output ports and runs side by side in Genie One.
+
+| Category | MCP tools | Behaviour |
+| --- | --- | --- |
+| **Read (9)** | `search_products`, `get_product`, `get_port_contract`, `get_context_pack`, `get_graph`, `get_quality`, `get_access_path`, `list_domains`, `list_terms` | Read-only metadata, live DQ/SLA, lineage, access paths and compact 16 KiB context packs (`sample_query` supports SQL, metric views and `ai_query` models). |
+| **Status (1)** | `get_write_status` | Reads the status of a write proposed on behalf of the signed-in person. |
+| **Human-gated writes (3)** | `post_feedback`, `report_data_issue`, `register_agent_consumer` | Creates a `pending` row in Lakebase (`marketplace.agent_writes`). Nothing appears on a product until the named person approves in My tasks. |
+
+See [For agents: MCP](app/README.md#for-agents-mcp) for the full tool reference, audit log, rate limits and Unity Gateway setup.
 
 ## Quick start
 
@@ -94,11 +129,11 @@ Data products live in federated Git repositories: each business unit owns its ow
 
 | Repository | Role | How it connects |
 | --- | --- | --- |
-| [Group data products](https://github.com/philtief/dpm-example-group-data-products) | Shared hub | Registers BU repos in `repositories.yaml`, defines `part-contracts/` and group `domains/`, pins BU products in `listings/`, and hosts `.github/workflows/contract-ci.yml` (`schema`, `lint`, `breaking`, `conformance`). |
-| [Business unit A](https://github.com/philtief/dpm-example-bu-a-data-products) | BU A products | Owns `products/<product_name>/` (ODPS + ODCS) and calls the group workflow on every PR: [#1: add a port](https://github.com/philtief/dpm-example-bu-a-data-products/pull/1), [#2: remove a required column](https://github.com/philtief/dpm-example-bu-a-data-products/pull/2), [#3: invalid contract](https://github.com/philtief/dpm-example-bu-a-data-products/pull/3). |
-| [Business unit B](https://github.com/philtief/dpm-example-bu-b-data-products) | BU B products | Owns its own `products/<product_name>/` (ODPS + ODCS), checked by the same group workflow. |
+| [Group data products](https://github.com/philtief/dpm-example-group-data-products) | Shared hub | Registers BU repos and unique `id_prefix` namespaces (`bu_a_`, `bu_b_`, `group_`) in `repositories.yaml`, defines `part-contracts/` and group `domains/`, pins BU products in `listings/`, and hosts `.github/workflows/contract-ci.yml` (`schema`, `lint`, `breaking`, `conformance`, `product-ids`). |
+| [Business unit A](https://github.com/philtief/dpm-example-bu-a-data-products) | BU A products | Owns `products/<product_name>/` (ODPS + ODCS, `bu_a_*` IDs) and calls the group workflow on every PR: [#1: add a port](https://github.com/philtief/dpm-example-bu-a-data-products/pull/1), [#2: remove a required column](https://github.com/philtief/dpm-example-bu-a-data-products/pull/2), [#3: invalid contract](https://github.com/philtief/dpm-example-bu-a-data-products/pull/3). |
+| [Business unit B](https://github.com/philtief/dpm-example-bu-b-data-products) | BU B products | Owns its own `products/<product_name>/` (ODPS + ODCS, `bu_b_*` IDs), checked by the same group workflow. |
 
-For example, `motor_claims_notification` in BU A implements a group part contract (`part-contracts/global_claims_notification_group-bu-a-part.odcs.yaml`), is pinned to its BU commit in `listings/bu-a-motor_claims_notification.yaml`, and contributes to `domains/claims/global_claims_notification_group`.
+For example, `bu_a_motor_claims_notification` in BU A implements a group part contract (`part-contracts/global_claims_notification_group-bu-a-part.odcs.yaml`), is pinned to its BU commit in `listings/bu-a-motor_claims_notification.yaml`, and contributes to `domains/claims/products/claims_notification_group`.
 After a merge, a configured registry reads `repositories.yaml`, syncs the merged commits and CI results, and runs contract tests against data.
 In registry mode, this app displays each contract with its CI and test results.
 The registry code is outside this public repository; see [architecture](docs/architecture.md).

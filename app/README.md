@@ -6,7 +6,12 @@ The FastAPI server serves the prototype from `static/` and persists per-user app
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `POST` | `/mcp` (`/mcp/`) | Stateless Streamable HTTP MCP endpoint exposing 13 tools (9 reads, `get_write_status`, 3 human-gated writes), with server instructions and `Accept` header normalization for Unity Gateway HTTP proxies. |
 | `GET` | `/api/context-pack/{product_id}/{port_id}` | Returns the output port's context pack as compact JSON, with `Cache-Control: no-store`. |
+| `GET` | `/api/agent-writes` | Returns visible approved writes and the caller's own pending/rejected writes, with `can_hide` and `owner_triage` flags. |
+| `POST` | `/api/agent-writes/{write_id}/approve` | Approves a pending write created on behalf of the caller (only `on_behalf_of` may decide). |
+| `POST` | `/api/agent-writes/{write_id}/reject` | Rejects a pending write created on behalf of the caller. |
+| `POST` | `/api/agent-writes/{write_id}/hide` | Hides an approved feedback item (permitted for the named caller or product owner). |
 | `GET` | `/api/agent-audit` | Returns `{"entries": [...]}` containing only the caller's MCP tool calls from the last 500 calls held by this process. |
 | `GET` | `/api/health` | Returns `{"status": "ok", "store": "<lakebase\|memory>"}`. Open for platform health checks. |
 | `GET` | `/api/me` | Returns `{"id", "display_name", "source"}` for the signed-in user. Calls Databricks `current_user.me()` on behalf of the user when `X-Forwarded-Access-Token` is present; falls back to header identity otherwise. |
@@ -54,21 +59,34 @@ The script configures the app's `sql` user scope and `sql-warehouse` resource wi
 
 ## For agents: MCP
 
-`/mcp` serves Streamable HTTP through the official Python MCP SDK, pinned to `mcp==2.3.0`. It exposes nine read tools:
+`/mcp` (and `/mcp/`) serves stateless Streamable HTTP through the official Python MCP SDK, pinned to `mcp==2.3.0`. On `initialize`, the server returns `instructions` telling agents to inspect published contracts (`search_products`, `get_context_pack`) before querying SQL. An outermost ASGI middleware accepts `/mcp/` trailing slashes and normalizes `Accept` headers for Unity Gateway HTTP proxies.
 
-| Tool | Arguments | Returns |
-| --- | --- | --- |
-| `search_products` | `query`, optional `domain`, `business_unit`, `platform`, `limit` | Matching visible product metadata. Filters use identifiers; `limit` defaults to 20 and accepts 1 to 100. |
-| `get_product` | `product_id` | The published spec and registry metadata. |
-| `get_port_contract` | `product_id`, `port_id` | That output port's contract and latest registry results. |
-| `get_context_pack` | `product_id`, `port_id` | The context pack described below. |
-| `get_graph` | `product_id`, optional `depth` | Visible product and service nodes with lineage edges. Depth defaults to 1 and accepts 0 to 5. Port edges retain `from_port` or `to_port` beside their product endpoints. |
-| `get_quality` | `product_id` | Each output port's quality rules, latest results and SLA properties, plus product health. |
-| `get_access_path` | `product_id`, `port_id` | Request mode, destination, contract version, location and the information the requester must supply. |
-| `list_domains` | None | The published domain taxonomy. |
-| `list_terms` | Optional `query` | Authoritative term links from visible products and their output contracts. |
+It exposes 13 tools (nine reads, one status lookup and three human-gated writes):
 
-Tools return metadata. They cannot send requests, approve access, grant privileges or execute a supplied query. Product descriptions remain fields in the returned data; they never become tool descriptions or executable instructions. Unknown products, output ports and contracts return tool errors; searches with no matches return empty lists.
+| Tool | Kind | Arguments | Returns / behaviour |
+| --- | --- | --- | --- |
+| `search_products` | Read | `query`, optional `domain`, `business_unit`, `platform`, `limit` | Matching visible product metadata (`limit` defaults to 20, 1 to 100). |
+| `get_product` | Read | `product_id` | The published spec and registry metadata. |
+| `get_port_contract` | Read | `product_id`, `port_id` | That output port's contract and latest registry results. |
+| `get_context_pack` | Read | `product_id`, `port_id` | Compact 16 KiB context pack (schema, formulas, quality, SLA, sample query, sources). |
+| `get_graph` | Read | `product_id`, optional `depth` | Visible product and service nodes with lineage edges (`depth` 0 to 5, default 1). |
+| `get_quality` | Read | `product_id` | Output port quality rules, latest results, SLA properties and product health. |
+| `get_access_path` | Read | `product_id`, `port_id` | Request mode, destination, contract version, location and required requester fields. |
+| `list_domains` | Read | None | The published domain taxonomy. |
+| `list_terms` | Read | Optional `query` | Authoritative term links from visible products and output contracts. |
+| `get_write_status` | Read | `write_id` | Status and details of a write proposed on behalf of the signed-in caller. |
+| `post_feedback` | Write (gated) | `product_id`, `kind` (`feedback`, `usage_note`, `question`), `message`, optional `port_id`, `client_name` | Creates a `pending` note for the signed-in person to approve in My tasks (`#/tasks`). |
+| `report_data_issue` | Write (gated) | `product_id`, `port_id`, `summary`, optional `rule_id`, `sample_evidence`, `client_name` | Creates a `pending` port issue for owner triage. Rejects email addresses and credentials in `sample_evidence`. |
+| `register_agent_consumer` | Write (gated) | `product_id`, `port_id`, `consumer_name`, `purpose`, optional `service_principal`, `output_description`, `client_name` | Proposes recording an external agent as a consumer on the port's Use tab. Grants no data access. |
+
+### Governance, human-in-the-loop writes and Unity Gateway
+
+- **No separate agent registry.** Every MCP call runs on behalf of the signed-in caller (`X-Forwarded-User` for authorization, `X-Forwarded-Email` for display attribution in `on_behalf_of_label`, optional `client_name` in `source_client`).
+- **Human approval gate.** All write tools only insert a `pending` row into `marketplace.agent_writes` (Lakebase Postgres with `SELECT ... FOR UPDATE` row locking, or memory locally). Only the named `on_behalf_of` person may approve or reject in My tasks (`#/tasks`). Product owners can triage approved issues and hide approved feedback.
+- **Rate limits.** Per-caller defaults are 60 calls/minute (`MKT_AGENT_RPM`) and 50 writes/day (`MKT_AGENT_WRITES_PER_DAY`).
+- **Unity Gateway MCP Service (Genie One / AI Playground).** Register `/mcp` behind a Unity Catalog HTTP connection and a Unity Gateway MCP Service (`<catalog>.<schema>.marketplace_mcp`). When using a shared M2M connection, set `include_tool_selectors` to the nine read-only tools so Unity Gateway blocks write tools (`-32003`); use direct OBO or U2M per-user auth when write approvals are needed.
+
+Tools never execute arbitrary SQL, send access requests or grant privileges. Product descriptions remain data fields; they never become tool descriptions or executable instructions. Unknown products, output ports and contracts return tool errors; searches with no matches return empty lists.
 
 Registry tools and the REST context-pack route use the same builder as `/data.js`. Each call reads with its caller's `X-Forwarded-Access-Token`, including the existing 60-second cache per token. Missing tokens and registry failures remain errors. Seed mode reads the same sample `data.js` served to the browser. The transport is stateless, so a connection cannot carry another caller's registry snapshot. In Databricks Apps, callers need OAuth and CAN USE on the app; the app trusts the identity and token headers supplied by the Apps proxy. Missing identity headers fail closed. Local runs use the existing local identity.
 
