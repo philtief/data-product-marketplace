@@ -80,13 +80,23 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
         result = rec;
       }
     } else if (pathname === "/api/semantic-search" && request.method() === "GET") {
-      result = {
-        mode: "vector_search",
-        query: parsedUrl.searchParams.get("q") || "",
-        results: [
-          {product_id: product, score: 0.94, matched_on: ["motor", "claims", "notification"]},
-        ],
-      };
+      const q = (parsedUrl.searchParams.get("q") || "").toLowerCase();
+      if (q.includes("solvency")) {
+        result = {
+          mode: "conceptual_fallback",
+          results: [
+            {id: "claims_reserving_inputs", score: 16.2, matched_on: ["reserve", "claims", "solvency"]},
+          ],
+        };
+      } else {
+        result = {
+          mode: "vector_search",
+          query: q,
+          results: [
+            {id: product, score: 0.94, matched_on: ["motor", "claims", "notification"]},
+          ],
+        };
+      }
     } else if (pathname === "/api/prs/propose" && request.method() === "POST") {
       if (prErrorDetail) {
         result = {detail: prErrorDetail};
@@ -266,6 +276,10 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
     await page.setViewportSize({width: 390, height: 844});
     await noOverflow("Semantic search phone");
     await page.setViewportSize({width: 1440, height: 900});
+    await page.locator("#global-search").fill("solvency capital reserve");
+    await page.waitForFunction(() => document.querySelector('[data-semantic-mode="conceptual_fallback"]'));
+    const fallbackText = await page.locator('[data-semantic-row="claims_reserving_inputs"]').innerText();
+    assert(fallbackText.includes("Score 16.2") && !fallbackText.includes("1620%"), "Fallback score renders as Score 16.2, never 1620%.");
     await page.locator('[data-directory-mode="products"]').click();
     await page.locator("#global-search").fill("");
 

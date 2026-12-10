@@ -982,13 +982,15 @@
     if (!state.query.trim()) {
       return `<div class="empty-state"><h3>Search by business concept</h3><p>Describe what you need in plain language — for example <code>car accident reporting</code>, <code>solvency capital reserve</code>, or <code>fraud investigation</code>. Matching products rank by conceptual relevance.</p></div>`;
     }
-    const banner = `<div class="semantic-banner" data-semantic-mode="${esc(modeLabel)}"><span class="semantic-badge">${esc(modeLabel === "vector_search" ? "Vector Search" : modeLabel === "local_semantic" ? "Semantic index" : "Conceptual match")}</span><span>${semanticUi.loading ? "Refining ranking from server…" : semanticUi.error ? `Showing local conceptual match (${esc(semanticUi.error)})` : `Conceptual matches for '${esc(state.query.trim())}'`}</span></div>`;
+    const badgeLabel = modeLabel === "vector_search" ? "Vector Search" : modeLabel === "conceptual_fallback" ? "Conceptual search" : "Conceptual match";
+    const banner = `<div class="semantic-banner" data-semantic-mode="${esc(modeLabel)}"><span class="semantic-badge">${esc(badgeLabel)}</span><span>${semanticUi.loading ? "Refining ranking from server…" : semanticUi.error ? `Showing local conceptual match (${esc(semanticUi.error)})` : `Conceptual matches for '${esc(state.query.trim())}'`}</span></div>`;
     if (!items.length) {
       return `${banner}<div class="empty-state"><h3>No conceptual match</h3><p>No product matched '${esc(state.query.trim())}' within the active filters.</p><button class="text-button" data-action="clear-filters">Clear the search and filters</button></div>`;
     }
     return banner + items.map(({p, score, matchedOn}) => {
       const descText = typeof p.description === "string" ? p.description : (p.description?.purpose || "");
-      return `<article class="directory-row semantic-row" data-semantic-row="${esc(p.id)}" data-row="${esc(p.id)}" tabindex="0"><div class="directory-top">${chip(p)}<span class="directory-name">${productLink(p)}</span><span class="semantic-score" title="Relevance score">${Math.round(score * 100)}% match</span></div><div class="directory-meta"><span>${esc(ownerName(p))}</span><span>${esc(typeNames[p.type] || p.type)}</span><span>${esc(platformLabel(p.platform))}</span>${cert(p.certification)}</div>${descText ? `<p class="column-desc">${esc(descText)}</p>` : ""}${matchedOn.length ? `<div class="semantic-tags">${matchedOn.map(term => `<span class="column-term-pill">${esc(term)}</span>`).join("")}</div>` : ""}</article>`;
+      const scoreLabel = score <= 1 ? `${Math.round(score * 100)}% match` : `Score ${score.toFixed(1)}`;
+      return `<article class="directory-row semantic-row" data-semantic-row="${esc(p.id)}" data-row="${esc(p.id)}" tabindex="0"><div class="directory-top">${chip(p)}<span class="directory-name">${productLink(p)}</span><span class="semantic-score" title="Relevance score">${esc(scoreLabel)}</span></div><div class="directory-meta"><span>${esc(ownerName(p))}</span><span>${esc(typeNames[p.type] || p.type)}</span><span>${esc(platformLabel(p.platform))}</span>${cert(p.certification)}</div>${descText ? `<p class="column-desc">${esc(descText)}</p>` : ""}${matchedOn.length ? `<div class="semantic-tags">${matchedOn.map(term => `<span class="column-term-pill">${esc(term)}</span>`).join("")}</div>` : ""}</article>`;
     }).join("");
   }
 
@@ -4335,7 +4337,7 @@
             : localSemanticSearch(filterEligible, q);
           downloadCsv(`marketplace-semantic-${state.scope.toLowerCase()}.csv`,
             ["Stand code", "Product ID", "Name", "Domain", "Owner", "Score", "Matched concepts"],
-            sem.map(({p, score, matchedOn}) => [code(p), p.id, p.name, p.domain, ownerName(p), `${Math.round(score * 100)}%`, matchedOn.join("; ")]));
+            sem.map(({p, score, matchedOn}) => [code(p), p.id, p.name, p.domain, ownerName(p), score <= 1 ? `${Math.round(score * 100)}%` : score.toFixed(1), matchedOn.join("; ")]));
         } else {
           const found = scoped().filter(matches);
           downloadCsv(`marketplace-products-${state.scope.toLowerCase()}.csv`,

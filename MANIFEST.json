@@ -631,7 +631,7 @@
     },
     "tests/artifacts/directory-selected.png": {
       "kind": "smoke",
-      "output_sha256": "de41cd3a4f562cdbf6e3d3bffee6d52849cc006cc6116e1e40f1bace4314af4a",
+      "output_sha256": "accb2f406f022da5bec9f897a7d3787e125fb17f007310a70f406db0a93c6e3d",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -778,7 +778,7 @@
     },
     "tests/artifacts/group-tower-70.png": {
       "kind": "smoke",
-      "output_sha256": "dfed2da19e3e04596ea891ae4ae22941f70d8914ba47c11ee7675c37745f4cff",
+      "output_sha256": "348794d8293df650878a3025aecc24faf4d1d38f81954950ea880b6036c8e5c8",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -799,7 +799,7 @@
     },
     "tests/artifacts/group-tower-selected.png": {
       "kind": "smoke",
-      "output_sha256": "c09b3ad26418acd8ca9711e33a1f4520b30a5ef0d96868d9e53b15d8208b580b",
+      "output_sha256": "f96edcbc20b357dec6edf2ed85b0d6d8b2c92defa15f86389d231f9b5d217653",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -932,7 +932,7 @@
     },
     "tests/artifacts/platform-filter.png": {
       "kind": "smoke",
-      "output_sha256": "8ee6ca00f466a7f8d3ba524cb687ae39f497e8f419c5a4c7302cf282e0ce4304",
+      "output_sha256": "cec4f12cac92704f7f7286e58c63cb96436f3e88f604154afc7249f619f038ad",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -946,7 +946,7 @@
     },
     "tests/artifacts/product-intake.png": {
       "kind": "smoke",
-      "output_sha256": "01f3ad97ea33c63034e899528a257ad3b385f8b52c8d682f3a36e528f4bdc96e",
+      "output_sha256": "e121fbf77638cf45ecdcd11bcb8443a8f25ef50e101c419fb59ef8b479e9dfd2",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -960,14 +960,14 @@
     },
     "tests/artifacts/provenance.json": {
       "kind": "smoke",
-      "output_sha256": "d7e6d85bdfae265aab78b3052c27099fca1a36755c07fa82e4c6533002a02f0b",
+      "output_sha256": "19dbd76622c9c54345772c8005144fabcb19b6cfafdbfe42e4fd1ab20645e336",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
     },
     "tests/artifacts/publish-checklist.png": {
       "kind": "smoke",
-      "output_sha256": "20e4d0026447e629e42555d762489c2531d28a9d1000756ce92697da07359a50",
+      "output_sha256": "cee3882896535da480f6e47966c878197e5118c89196e11014d0dfd27e4e567a",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -1016,7 +1016,7 @@
     },
     "tests/artifacts/request-modes.png": {
       "kind": "smoke",
-      "output_sha256": "e1fe953cd7b0cbbd55c8894a7bb142bc9aa503734d19164828e1bf607151e26d",
+      "output_sha256": "bf9aa44cf213782f60a43e4cc392b5af1cd1646c6be75adb7692d9a11b65293c",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -1044,7 +1044,7 @@
     },
     "tests/artifacts/scope-picker.png": {
       "kind": "smoke",
-      "output_sha256": "d420b36377dda05e232fb76fc84a45b5e0c998daf828d0e17426202cc7acfed6",
+      "output_sha256": "ecc85aa22d3608a813b1bdba369050b08d21473f60c4b4a8e6ea34b89f85bb53",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
@@ -1100,7 +1100,7 @@
     },
     "tests/artifacts/tour-kpis.png": {
       "kind": "smoke",
-      "output_sha256": "4e214acacc68c915f8cbc167b218fddaf2ac051053959f58719df4b4b4647f19",
+      "output_sha256": "8add605680c0e378d1c8bacd7fbe799628078180325d02c6624b776093fc517c",
       "rules": {},
       "source": "tests/browser_smoke.cjs",
       "source_sha256": "5b3209917f87e7968b0c0d3a2444a920f46c3e775ade78ef62c83c6c9e0d61f2"
