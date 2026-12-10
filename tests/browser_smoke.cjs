@@ -2744,6 +2744,53 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await page.locator('[data-term-panel="TERM-CLM-0012"] a[data-jump-column]').first().click();
     await page.waitForFunction(() => document.querySelector(".contract-table tr.is-highlighted-column"));
 
+    // Time-bounded product & global announcements (active vs expired/future + live render + dismissible).
+    const annCheck = await page.evaluate(() => {
+      const now = new Date("2026-12-10T12:00:00Z");
+      const sample = [
+        { id: "ann-active", title: "Migration notice", message: "Schema v2 cutover scheduled.", severity: "warning", startsAt: "2026-12-01T00:00:00Z", endsAt: "2026-12-20T00:00:00Z" },
+        { id: "ann-expired", title: "Old notice", message: "Already ended.", severity: "notice", startsAt: "2026-11-01T00:00:00Z", endsAt: "2026-11-30T00:00:00Z" },
+        { id: "ann-future", title: "Future notice", message: "Not yet active.", severity: "deprecation", startsAt: "2026-12-25T00:00:00Z", endsAt: "2027-01-10T00:00:00Z" }
+      ];
+      return window.MKT_ANNOUNCEMENTS.activeAnnouncements(sample, now).map(item => item.id);
+    });
+    assert.deepEqual(annCheck, ["ann-active"], "Announcements must filter out expired and future windows.");
+    await page.evaluate(() => {
+      window.MKT_DATA.announcements = [
+        { id: "ann-live", title: "Scheduled warehouse maintenance", message: "Read replicas remain online.", severity: "warning", startsAt: "2020-01-01T00:00:00Z", endsAt: "2099-01-01T00:00:00Z" }
+      ];
+    });
+    await visit("find");
+    assert(await page.locator('[data-announcement-id="ann-live"]').isVisible(), "Active announcement banner must render on Find.");
+    await noOverflow("Announcement banner desktop");
+    await page.screenshot({ path: path.join(artifactDir, "announcement-banner.png") });
+    await page.locator('[data-dismiss-announcement="ann-live"]').click();
+    assert.equal(await page.locator('[data-announcement-id="ann-live"]').count(), 0, "Dismissing an announcement must hide it.");
+    await page.evaluate(() => { delete window.MKT_DATA.announcements; localStorage.removeItem("mkt.dismissed_announcements"); });
+
+    // Structured data product intake form: Find empty state -> panel -> submit -> Governance demand table.
+    await visit("find");
+    await page.locator('[data-directory-mode="products"]').click();
+    await page.locator("#global-search").fill("zzzz-unmatched-product-demand");
+    await page.waitForSelector('.empty-state [data-action="request-new-product"]');
+    await page.locator('.empty-state [data-action="request-new-product"]').click();
+    await panel.locator("#intake-form").waitFor();
+    await panel.locator("#intake-title").fill("Commercial Property Exposure by Postcode");
+    await panel.locator("#intake-use-case").fill("Harmonize regional cat-risk aggregations across underwriting teams.");
+    await panel.locator("#intake-grain").fill("One row per policy_id and postcode");
+    await panel.locator("#intake-sla").fill("Daily by 07:00 CET");
+    await panel.locator('#intake-form button[type="submit"]').click();
+    await panel.locator("[data-intake-submitted]").waitFor();
+    assert((await panel.locator("[data-intake-submitted] pre").innerText()).includes("[Product Request] Commercial Property Exposure by Postcode"));
+    await noOverflow("Product intake panel desktop");
+    await page.screenshot({ path: path.join(artifactDir, "product-intake.png") });
+    await page.keyboard.press("Escape");
+    await visit("governance");
+    await page.locator("#governance-demand-requests").scrollIntoViewIfNeeded();
+    assert((await page.locator("#governance-demand-requests").innerText()).includes("Commercial Property Exposure by Postcode"));
+    await noOverflow("Governance demand requests desktop");
+    await page.evaluate(() => { localStorage.removeItem("mkt.product_requests"); });
+
     // Reset to Products mode and clear search before continuing mobile Find checks.
     await visit("find");
     await page.locator('[data-directory-mode="products"]').click();

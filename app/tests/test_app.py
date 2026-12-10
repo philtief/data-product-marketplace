@@ -1518,9 +1518,9 @@ def test_context_sql_quotes_server_location_for_each_sql_platform(public_seed):
         assert javascript_context_packs(data, [(product["spec"]["id"], port["id"])]) == [{"pack": pack}]
 
 
-READ_TOOLS = {"search_products", "search_columns", "get_product", "get_port_contract", "get_context_pack",
-              "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms",
-              "get_term_context", "root_cause_analysis"}
+READ_TOOLS = {"search_products", "search_columns", "semantic_search", "get_product", "get_port_contract",
+              "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains",
+              "list_terms", "get_term_context", "root_cause_analysis"}
 
 
 def mcp_rpc(c, method, params=None, headers=None):
@@ -1550,14 +1550,15 @@ def agent_client(monkeypatch, public_tree):
         yield c
 
 
-def test_mcp_official_transport_lists_sixteen_tools(agent_client):
+def test_mcp_official_transport_lists_eighteen_tools(agent_client):
     initialized = mcp_rpc(agent_client, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
         "clientInfo": {"name": "offline-tests", "version": "1"}})
     assert initialized["serverInfo"]["name"] == "Data Marketplace"
     tools = mcp_rpc(agent_client, "tools/list")["tools"]
-    assert {t["name"] for t in tools} == READ_TOOLS | {"get_write_status", "post_feedback", "report_data_issue", "register_agent_consumer"}
-    assert len(tools) == 16
-    assert all(t["annotations"]["readOnlyHint"] == (t["name"] not in {"post_feedback", "report_data_issue", "register_agent_consumer"}) and
+    write_tools = {"post_feedback", "report_data_issue", "register_agent_consumer", "propose_contract_pr"}
+    assert {t["name"] for t in tools} == READ_TOOLS | {"get_write_status"} | write_tools
+    assert len(tools) == 18
+    assert all(t["annotations"]["readOnlyHint"] == (t["name"] not in write_tools) and
                not t["annotations"]["destructiveHint"] for t in tools)
     req = (APP_DIR / "requirements.txt").read_text()
     assert re.search(r"(?m)^mcp==\d+\.\d+\.\d+$", req)
@@ -1590,6 +1591,7 @@ def test_official_mcp_client_reads_the_context_pack_in_process(agent_client):
 @pytest.mark.parametrize("tool,arguments", [
     ("search_products", {"query": "motor_claims_notification", "limit": 1}),
     ("search_columns", {"query": "notification_id", "limit": 5}),
+    ("semantic_search", {"query": "car accident intake", "limit": 5}),
     ("get_product", {"product_id": "motor_claims_notification"}),
     ("get_port_contract", {"product_id": "motor_claims_notification", "port_id": "notifications"}),
     ("get_context_pack", {"product_id": "motor_claims_notification", "port_id": "notifications"}),
@@ -1615,6 +1617,9 @@ def test_mcp_unknown_ids_are_errors_or_empty_searches(agent_client, tool):
     elif tool == "search_columns":
         result = mcp_call(agent_client, tool, {"query": "not_a_column_123456"})
         assert result["structuredContent"]["columns"] == []
+    elif tool == "semantic_search":
+        result = mcp_call(agent_client, tool, {"query": "not_a_concept_123456"})
+        assert result["structuredContent"]["results"] == []
     elif tool == "list_terms":
         result = mcp_call(agent_client, tool, {"query": "not_a_term_123456"})
         assert result["structuredContent"]["terms"] == []

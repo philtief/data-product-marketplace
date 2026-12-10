@@ -676,6 +676,20 @@ tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-pan
 .kpi-target-badge.is-met { background: #ECFDF5; color: var(--success); border: 1px solid #A7F3D0; }
 .kpi-target-badge.is-below { background: #FEF3C7; color: var(--warning); border: 1px solid #FDE68A; }
 .live-mark { border-radius: var(--radius-small); display: inline-block; margin-left: 8px; padding: 4px 8px; border: 1px solid #A7F3D0; background: #ECFDF5; color: var(--success); font-family: "Fira Sans Condensed", sans-serif; font-size: var(--small); font-weight: 600; vertical-align: 1px; }
+.announcement-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.announcement-banner { display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; border-radius: var(--radius-control); border: 1px solid var(--rule); background: var(--panel); font-size: var(--small); box-shadow: var(--lift-subtle); }
+.announcement-banner.sev-warning, .announcement-banner.sev-deprecation { border-color: #FDE68A; background: #FFFBEB; }
+.announcement-banner.sev-critical { border-color: #FECACA; background: #FEF2F2; }
+.announcement-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--radius-small); font-family: "Fira Sans Condensed", sans-serif; font-weight: 600; white-space: nowrap; flex: 0 0 auto; background: var(--neutral-50); color: var(--petrol); border: 1px solid var(--rule); }
+.announcement-banner.sev-warning .announcement-badge, .announcement-banner.sev-deprecation .announcement-badge { background: #FEF3C7; color: var(--warning); border-color: #FDE68A; }
+.announcement-banner.sev-critical .announcement-badge { background: #FEE2E2; color: var(--critical); border-color: #FECACA; }
+.announcement-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.announcement-body strong { color: var(--ink); font-weight: 600; }
+.announcement-dismiss { margin-left: auto; flex: 0 0 auto; }
+.intake-form { display: flex; flex-direction: column; gap: 12px; }
+.request-status-pill { display: inline-block; padding: 2px 8px; border-radius: var(--radius-small); font-family: "Fira Sans Condensed", sans-serif; font-size: var(--small); font-weight: 500; text-transform: capitalize; border: 1px solid var(--rule); background: var(--neutral-50); color: var(--petrol); }
+.request-status-pill.status-fulfilled { background: #ECFDF5; color: var(--success); border-color: #A7F3D0; }
+.request-status-pill.status-declined { background: #FEF2F2; color: var(--critical); border-color: #FECACA; }
 .side-panel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 12; width: min(520px,100%); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius-panel) 0 0 var(--radius-panel); box-shadow: var(--lift); display: flex; flex-direction: column; }
 .side-panel.is-file-draft { width: min(1120px, 100%); }
 .owned-actions, .port-owner-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
