@@ -1,0 +1,77 @@
+# Reusable post-merge CI/CD workflow template for BU and Group data product repositories.
+# Compiles merged ODPS 1.1.0 + ODCS 3.2.0 contracts into Unity Catalog comments,
+# governed tags, UC Metric View v1.1 specs, and a Genie Ontology context bundle.
+# Git remains the sole source of truth (unidirectional sync on merge to main).
+name: Compile UC Semantics
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'products/**/odps.yaml'
+      - 'products/**/contracts/*.odcs.yaml'
+      - 'domains/**/odps.yaml'
+      - 'domains/**/contracts/*.odcs.yaml'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry-run only (print SQL plan without executing)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  compile-uc:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out product repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install compiler dependencies
+        run: python -m pip install PyYAML==6.0.4 databricks-sdk
+
+      - name: Compile contracts to Unity Catalog & Genie Ontology
+        env:
+          DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+          DATABRICKS_WAREHOUSE_ID: ${{ vars.DATABRICKS_WAREHOUSE_ID }}
+          BASE_SHA: ${{ github.event.before }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          DIFF_ARGS=""
+          if [ -n "$BASE_SHA" ] && [ "${BASE_SHA//0/}" != "" ]; then
+            DIFF_ARGS="--git-diff $BASE_SHA"
+          fi
+          if [ "$DRY_RUN" = "true" ] || [ -z "$DATABRICKS_WAREHOUSE_ID" ]; then
+            python tools/compile_uc_semantics.py \
+              --repo-root . \
+              $DIFF_ARGS \
+              --dry-run \
+              --emit-metric-views build/metric-views \
+              --emit-ontology build/genie-ontology.json
+          else
+            python tools/compile_uc_semantics.py \
+              --repo-root . \
+              $DIFF_ARGS \
+              --apply \
+              --warehouse-id "$DATABRICKS_WAREHOUSE_ID" \
+              --emit-metric-views build/metric-views \
+              --emit-ontology build/genie-ontology.json
+          fi
+
+      - name: Upload compiled Genie Ontology & Metric View artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uc-semantics-${{ github.sha }}
+          path: build/
+          if-no-files-found: ignore

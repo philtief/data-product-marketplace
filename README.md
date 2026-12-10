@@ -135,6 +135,7 @@ Data products live in federated Git repositories: each business unit owns its ow
 
 For example, `bu_a_motor_claims_notification` in BU A implements a group part contract (`part-contracts/global_claims_notification_group-bu-a-part.odcs.yaml`), is pinned to its BU commit in `listings/bu-a-motor_claims_notification.yaml`, and contributes to `domains/claims/products/claims_notification_group`.
 After a merge, a configured registry reads `repositories.yaml`, syncs the merged commits and CI results, and runs contract tests against data.
+A post-merge compiler ([`tools/compile_uc_semantics.py`](tools/README.md)) also translates merged ODPS and ODCS contracts deterministically into Unity Catalog table/column comments, governed tags, UC Metric View v1.1 specs, and a Genie Ontology context bundle.
 In registry mode, this app displays each contract with its CI and test results.
 The registry code is outside this public repository; see [architecture](docs/architecture.md).
 
