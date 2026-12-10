@@ -95,7 +95,7 @@ def test_domain_ownership_parts_and_inputs(data):
         assert product["registry"]["catalog"].startswith("global_")
         expected_groups = {owners[product["spec"]["domain"]]["group"]}
         if product["spec"]["id"] == "marketplace_kpis":
-            expected_groups.add("group_data_office")
+            expected_groups.add("data_office")
         assert product["spec"]["team"]["name"] in expected_groups
         if product["registry"]["build"] == "parts":
             assert 3 <= len(product["registry"]["parts"]) <= 8
@@ -828,7 +828,7 @@ def test_kpis_data_and_marketplace_kpis_product(data, validators):
     mk = next(p for p in products if p["spec"]["id"] == "marketplace_kpis")
     assert mk["spec"]["name"] == "Marketplace KPIs"
     assert mk["spec"]["domain"].startswith("E")
-    assert mk["spec"]["team"]["name"] == "group_data_office"
+    assert mk["spec"]["team"]["name"] == "data_office"
     assert mk["registry"]["publication"] == "global"
     ports = {port["id"]: port for port in mk["spec"]["outputPorts"]}
     assert {"marketplace_kpis", "kpi_history"} <= ports.keys()

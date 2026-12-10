@@ -517,7 +517,7 @@ async function checkDomainProducts(page, visit, panel, noOverflow) {
   await noOverflow("Domain product parts");
   await page.screenshot({ path: path.join(artifactDir, "domain-product-parts.png") });
   await page.getByRole("button", { name: /^Propose a change(?: as a consumer)?$/ }).click();
-  assert((await panel.innerText()).includes("Reviewers: global_claims_domain_owners, group_data_office."));
+  assert((await panel.innerText()).includes("Reviewers: global_claims_domain_owners, data_office."));
   await page.keyboard.press("Escape");
   await page.getByRole("tab", { name: "Overview", exact: true }).click();
   assert.equal(await page.locator('[data-buy-box="reader"]').innerText(), "Open in Catalog Explorer");
@@ -749,7 +749,7 @@ async function checkTask8Features(page, visit, panel, noOverflow, selectScope) {
   await visit("about");
   assert.equal(await page.getByLabel("View as:").inputValue(), "owner");
   await visit("governance");
-  assert((await page.locator("#governance-coverage").innerText()).includes("The Group Data Office sees every BU."));
+  assert((await page.locator("#governance-coverage").innerText()).includes("The Data Office sees every BU."));
   const ownRows = await page.locator("[data-coverage-bu]").evaluateAll(rows => rows.map(row => row.dataset.coverageBu));
   assert.deepEqual(ownRows, ["BU-A", "BU-C"]);
   for (const button of await page.locator("[data-analysis]").all()) {
@@ -886,7 +886,7 @@ async function checkTask8Features(page, visit, panel, noOverflow, selectScope) {
 }
 
 async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
-  // 1. Scope picker: no per-BU buttons in topbar, full BU list, search, keyboard, non-member BU, group data office role
+  // 1. Scope picker: no per-BU buttons in topbar, full BU list, search, keyboard, non-member BU, data office role
   await visit("find");
   if (await page.locator('[data-action="clear-filters"]').count()) await page.locator('[data-action="clear-filters"]').click();
   await selectScope("Group");
@@ -950,11 +950,11 @@ async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
   assert.equal(await page.locator("#result-count").innerText(), groupCountText, "Non-member BU must show only what canBrowse allows.");
   assert.equal(await page.locator(".scope-notice").innerText(), "You are not a member of BU B. You see only what BU B shares with you.");
 
-  // group data office role hides "Your BUs" in picker
+  // data office role hides "Your BUs" in picker
   await visit("about");
   await page.getByLabel("View as:").selectOption("gdo");
   await trigger.click();
-  assert.equal(await popover.locator('[data-scope-group="yours"]').count(), 0, "Your BUs must be hidden in Group Data Office role.");
+  assert.equal(await popover.locator('[data-scope-group="yours"]').count(), 0, "Your BUs must be hidden in Data Office role.");
   assert.equal(await popover.locator('#scope-all-list [role="option"]').count(), 12);
   await page.keyboard.press("Escape");
   await page.getByLabel("View as:").selectOption("owner");
@@ -1071,14 +1071,14 @@ async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
   assert.equal(await trigger.getAttribute("data-current-scope"), "BU-C", "Escape must restore pre-tour scope.");
   assert.equal(await page.evaluate(() => localStorage.getItem("mkt.drafts")), draftsBefore, "S3 must not leave sample drafts behind.");
 
-  // S4: Report the marketplace KPIs (5 steps), restores group data office role back to owner on End tour
+  // S4: Report the marketplace KPIs (5 steps), restores data office role back to owner on End tour
   await page.locator('[data-start-tour="s4"]').click();
   for (let i = 1; i <= 5; i++) {
     assert(await tourCard.isVisible());
     assert((await tourCard.locator(".tour-progress").innerText()).includes(`Step ${i} of 5`));
     assert.equal(await page.locator(".tour-target").count(), 1, `S4 step ${i} must highlight a target.`);
     assert(await page.locator(".tour-target").isVisible(), `S4 step ${i} target must be visible.`);
-    if (i === 1) assert.equal(await page.locator("#persona-label").innerText(), "Group Data Office");
+    if (i === 1) assert.equal(await page.locator("#persona-label").innerText(), "Data Office");
     if (i === 3) {
       assert.equal(await page.locator("[data-kpi-bu]").count(), 12, "S4 Reuse split must show all 12 BUs.");
       await noOverflow("Tour S4 Reuse by BU");
@@ -1092,7 +1092,7 @@ async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
   assert.equal(await trigger.getAttribute("data-current-scope"), "BU-C", "End tour must restore scope after S4.");
   assert.equal(await page.locator("#persona-label").innerText(), "Product owner, BU A", "End tour must restore role after S4.");
 
-  // S5: Find where to invest (7 steps), restores group data office role back to owner on End tour
+  // S5: Find where to invest (7 steps), restores data office role back to owner on End tour
   await page.locator('[data-start-tour="s5"]').click();
   for (let i = 1; i <= 7; i++) {
     assert(await tourCard.isVisible());
@@ -1101,7 +1101,7 @@ async function checkTask9Features(page, visit, panel, noOverflow, selectScope) {
     assert(await page.locator(".tour-target").isVisible(), `S5 step ${i} target must be visible.`);
     if (i === 1) {
       assert.equal(await page.locator("#view-role").inputValue(), "gdo");
-      assert.equal(await page.locator("#persona-label").innerText(), "Group Data Office");
+      assert.equal(await page.locator("#persona-label").innerText(), "Data Office");
     }
     if (i === 3) {
       assert.equal(await page.locator("[data-coverage-bu]").count(), 12, "S5 Governance step must show all 12 BUs.");
@@ -1287,7 +1287,7 @@ async function checkTask13Features(page, visit, panel, noOverflow, selectScope, 
   await page.screenshot({ path: path.join(artifactDir, "owner-home.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // 2. Persona switch menu (ARIA, keyboard Escape focus return, switch to group data office -> #/kpis)
+  // 2. Persona switch menu (ARIA, keyboard Escape focus return, switch to data office -> #/kpis)
   const personaTrigger = page.locator("#persona-trigger");
   const personaPopover = page.locator("#persona-popover");
   await personaTrigger.focus();
@@ -1306,23 +1306,23 @@ async function checkTask13Features(page, visit, panel, noOverflow, selectScope, 
   await personaTrigger.click();
   await personaPopover.locator('[data-persona-option="gdo"]').click();
   await page.waitForFunction(() => document.querySelector("main h1")?.textContent === "Marketplace KPIs");
-  assert.equal(await page.evaluate(() => location.hash), "#/kpis", "Switching to group data office must land on #/kpis.");
-  assert(await page.locator('[data-nav="kpis"]').isVisible(), "group data office sidebar must show KPIs.");
-  assert(await page.locator('[data-nav="mine"]').isHidden(), "group data office sidebar must hide My products.");
-  assert(await page.locator('[data-nav="bu"]').isHidden(), "group data office sidebar must hide My BU.");
-  assert.equal(await page.locator("#persona-label").innerText(), "Group Data Office");
+  assert.equal(await page.evaluate(() => location.hash), "#/kpis", "Switching to data office must land on #/kpis.");
+  assert(await page.locator('[data-nav="kpis"]').isVisible(), "data office sidebar must show KPIs.");
+  assert(await page.locator('[data-nav="mine"]').isHidden(), "data office sidebar must hide My products.");
+  assert(await page.locator('[data-nav="bu"]').isHidden(), "data office sidebar must hide My BU.");
+  assert.equal(await page.locator("#persona-label").innerText(), "Data Office");
   await page.locator("#scope-trigger").click();
-  assert.equal(await page.locator('#scope-popover [data-scope-group="yours"]').count(), 0, "group data office scope picker must hide Your BUs.");
+  assert.equal(await page.locator('#scope-popover [data-scope-group="yours"]').count(), 0, "data office scope picker must hide Your BUs.");
   await page.keyboard.press("Escape");
 
-  // 3. Group Data Office home (#/kpis): 8 rows, charts, the access management system note, split by BU, sort, region filter, product link
+  // 3. Data Office home (#/kpis): 8 rows, charts, the access management system note, split by BU, sort, region filter, product link
   assert.equal(await page.locator("#kpi-source-link").getAttribute("href"), "#/product/marketplace_kpis");
   assert.equal(await page.locator("#kpi-table [data-kpi-row]").count(), 8);
   assert.equal(await page.locator("#kpi-table .weekly-chart svg").count(), 8);
   assert((await page.locator('[data-kpi-row="time_to_access"]').innerText()).includes("Needs the access management system data. Sample values."));
   await page.evaluate(() => document.activeElement?.blur());
   await page.setViewportSize({ width: 1440, height: 1180 });
-  await noOverflow("group data office KPIs home");
+  await noOverflow("data office KPIs home");
   assert(await page.locator(".kpi-table thead th, .kpi-table tbody tr:not(.is-selected) th").evaluateAll(els => els.every(el => getComputedStyle(el).backgroundColor === "rgb(255, 255, 255)")), "KPI headers and row heads are white with rules.");
   await page.screenshot({ path: path.join(artifactDir, "gdo-kpis.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1371,7 +1371,7 @@ async function checkTask13Features(page, visit, panel, noOverflow, selectScope, 
   // Marketplace KPIs product link & KPIs tab
   await page.locator("#kpi-source-link").click();
   await page.waitForFunction(() => document.querySelector(".product-heading")?.textContent.includes("Marketplace KPIs"));
-  assert((await page.locator(".product-meta").innerText()).includes("Group Data Office"));
+  assert((await page.locator(".product-meta").innerText()).includes("Data Office"));
   await page.getByRole("tab", { name: "KPIs", exact: true }).click();
   const kpiTabText = await page.locator("#product-content").innerText();
   assert(kpiTabText.includes("products_listed") && kpiTabText.includes("time_to_access") && kpiTabText.includes("week") && kpiTabText.includes("region") && kpiTabText.includes("MEASURE("));
@@ -2562,7 +2562,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: /^Propose a change(?: as a consumer)?$/ }).click();
     await panel.locator("#change-kind").selectOption("promote");
-    assert((await panel.innerText()).includes("group_data_office"));
+    assert((await panel.innerText()).includes("data_office"));
     await page.keyboard.press("Escape");
 
     // Non-reader buy box transition: Request access -> Request pending · sent HH:MM
@@ -3008,8 +3008,8 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     console.log("PASS: Task 20: acrylic plates, shared Gold/Silver/Bronze/Uncertified stamps across app and README art, full selected-row rings, desktop and phone viewport bounds, ruled table heads, compact mobile toolbar and menu refresh, and custom Parts chevrons. Capture: directory-selected.png.");
     console.log("PASS: Task 19: ODCS 3.2.0, owner output-port drafts with repository files and stand codes, product Form/YAML edits, checklist gates, autosave, consumer-only proposals and phone layouts. New captures: add-port.png, edit-product.png.");
     console.log("PASS: Acrylic Stands: shared palette, AA text and hall-code chips, white/yellow selection rings with a contrasting petrol perimeter, all 15 tower tile count pairs, and night text selection.");
-    console.log("PASS: Group control tower (night set, departure board, 10-hall x BU grid, marginal histograms, detail panel BU/hall/tile inspection, region/family-dim/search/hide-empty filters, 160ms brightness transition, 70-BU scroll & sticky header with zero overflow at 1440px, 390px mobile scroll with sticky first column, computed WCAG AA contrast); Two personas (Product owner BU A / Group Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, group data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/group data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
-    console.log("PASS: Consuming services (Task 14: Consumers table on Use tab, Register a service YAML/checklist/PR draft, Request panel A registered service, breaking-change consumer impact list, My products consumer counts + 30-day review in Needs you, Governance unregistered SP & disallowed outbound analyses, graph service nodes + outside-group edges, Guide Consumers bullet, Open reserves view & input-ports/S3 fixes); Two personas (Product owner BU A / Group Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, group data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/group data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
+    console.log("PASS: Group control tower (night set, departure board, 10-hall x BU grid, marginal histograms, detail panel BU/hall/tile inspection, region/family-dim/search/hide-empty filters, 160ms brightness transition, 70-BU scroll & sticky header with zero overflow at 1440px, 390px mobile scroll with sticky first column, computed WCAG AA contrast); Two personas (Product owner BU A / Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
+    console.log("PASS: Consuming services (Task 14: Consumers table on Use tab, Register a service YAML/checklist/PR draft, Request panel A registered service, breaking-change consumer impact list, My products consumer counts + 30-day review in Needs you, Governance unregistered SP & disallowed outbound analyses, graph service nodes + outside-group edges, Guide Consumers bullet, Open reserves view & input-ports/S3 fixes); Two personas (Product owner BU A / Data Office) with sidebar persona menu, My products (#/mine) Needs you + owned rows + 12-week charts, Marketplace KPIs (#/kpis) 8 KPIs + BU split + sorting + region filter + Marketplace KPIs ODCS 3.2.0 metric view product, For my product service principal + input port PR, Guide page with two persona sections and five tours (S1-S5 end-to-end target checks, state restore, mobile bottom dock), No Fabric link, scope picker for 70 BUs (listbox ARIA, search, non-member notice, data office role), external platforms (Snowflake/BigQuery/PostgreSQL/SQL Server/Kafka, ODCS servers, Platform filter, external Use/the access management system/lineage/Governance Platforms table, CLI import sources); ODPS/ODCS document views, Owner/data office governance visibility, quality consistency, file and HTTP origins, 40 aisle strips, matching shares, paging by 50, linked selection, visibility/drafts/publish checklist, request modes and buy box, stars/sort/default view, per-column quality, My tasks, Governance coverage/demand/analyses, graph hide-unrelated and filters, Excel import, delete app data, WCAG 1.4.11 aisle outline contrast, domain products and parts/inputs, persisted app state, 1440px/1024px/390px layouts, no console errors or external requests.");
     console.log(`Screenshots: ${path.relative(root, artifactDir)}`);
   } catch (error) {
     await page.screenshot({path: path.join(artifactDir, "failure" + ".png"), fullPage: true}).catch(() => {});

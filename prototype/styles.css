@@ -784,7 +784,7 @@ tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-pan
 .owned-draft-box p + p { margin-top: 8px; }
 .owned-draft-list { margin: 8px 0 0; padding-left: 16px; font-size: var(--small); color: var(--secondary); }
 
-/* Group Data Office home (#/kpis) */
+/* Data Office home (#/kpis) */
 .kpi-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .kpi-table { min-width: 820px; }
 .kpi-table tbody tr { cursor: pointer; }

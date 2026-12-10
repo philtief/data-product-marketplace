@@ -635,7 +635,7 @@ def build_odps_product(raw, contracts):
 def build_marketplace_kpis_product(template, contracts, lineage_edges):
     """Build the global Enabling product 'Marketplace KPIs' with ODCS v3.2.0 metric view and history table."""
     pid = "marketplace_kpis"
-    owner_group = "group_data_office"
+    owner_group = "data_office"
     input_refs = [
         ("claims_notification_group", "claims_notification_group-notifications"),
         ("technology_harmonized_group", "technology_harmonized_group-data"),
@@ -672,7 +672,7 @@ def build_marketplace_kpis_product(template, contracts, lineage_edges):
         "quality": [{"id": "completeness", "dimension": "completeness", "description": "Required KPI fields present.", "type": "library", "metric": "nullValues", "mustBe": 0}],
         "slaProperties": [{"property": "freshness", "value": 24, "unit": "hours"}],
         "ci": {"status": "passed", "checked_at": "2026-11-30 06:15 UTC"},
-        "terms_of_use": "Use for Group Data Office and BU marketplace governance reporting.",
+        "terms_of_use": "Use for Data Office and BU marketplace governance reporting.",
         "preview": [
             {"region": "EU West", "products_listed": 572},
             {"region": "APAC", "products_listed": 106},
@@ -754,15 +754,15 @@ def build_marketplace_kpis_product(template, contracts, lineage_edges):
     product.pop("replacement_product", None)
     product["description"] = {
         "purpose": "Weekly marketplace adoption, quality, contract health and access KPIs across BUs, regions and domains.",
-        "usage": "Group Data Office reporting and the Marketplace KPIs home screen. Definitions live in the output port contract.",
+        "usage": "Data Office reporting and the Marketplace KPIs home screen. Definitions live in the output port contract.",
         "limitations": "Time to access uses sample values until access management approval timestamps are connected.",
     }
     product["team"] = {
         "owner_group": owner_group,
-        "steward_group": "group_data_office_stewards",
+        "steward_group": "data_office_stewards",
         "platform_owner": "platform_operations",
     }
-    product["support"] = {"channel": "#group-data-office"}
+    product["support"] = {"channel": "#data-office"}
     product["health"] = {"freshness_hours": 1.2, "completeness_pct": 100.0, "sla": "met", "dq_score": 99, "maturity_score": 97}
     product["use"] = {
         "reader_groups_by_bu": {"BU-A": 2, "BU-B": 2, "BU-C": 2, "BU-D": 1, "BU-F": 1},
@@ -1332,7 +1332,7 @@ def build_data():
                     product["outputPorts"].append({"id": port_id, "name": contract["name"], "kind": "metric_view" if metric else "view", "version": "1.0.0", "contractId": cid, "securable": f"global_{catalog}.{pid}.{port_id}", "inputContracts": [p["contractId"] for p in product["inputPorts"]], "share_regions": [], "suffix": "k1" if metric else "p1"})
             products.append(product)
 
-    # Add the global Enabling product "Marketplace KPIs" owned by the Group Data Office.
+    # Add the global Enabling product "Marketplace KPIs" owned by the Data Office.
     marketplace_kpis = build_marketplace_kpis_product(template, contracts, data["lineage_edges"])
     products.append(marketplace_kpis)
 
