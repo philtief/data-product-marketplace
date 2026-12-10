@@ -533,6 +533,7 @@
     watches: readStore("watches", {}), drafts: readStore("drafts", {}),
     requests: readStore("request_log", []), views: readStore("saved_views", []),
     productRequests: readStore("product_requests", []),
+    incidents: readStore("incidents", []),
     dismissedAnnouncements: new Set(readStore("dismissed_announcements", [])),
     stars: readStars(), defaultView: readDefaultView(), guideDismissed: readGuideDismissed(),
     watchingOnly: false, starsOnly: false, namingView: false, viewName: "", viewDefault: false, activeView: "",
@@ -542,7 +543,9 @@
   const agentUi = {available: /^https?:$/.test(location.protocol) && !!document.querySelector('meta[name="marketplace-app"][content="true"]'),
     loading: false, loaded: false, busy: false, error: "", writes: []};
   const auditUi = {loading: false, loaded: false, pendingReload: false, error: "", entries: [], store: "", scope: "mine", action: "", outcome: ""};
-  let directoryTimer, toastTimer, draftTimer, lastPanelTrigger, graphObserver, lastProduct;
+  const incidentsUi = {loading: false, loaded: false, busy: false, error: "", items: []};
+  const semanticUi = {loading: false, query: "", mode: "local", error: "", items: []};
+  let directoryTimer, toastTimer, draftTimer, semanticTimer, lastPanelTrigger, graphObserver, lastProduct;
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const sanitizeCsvCell = value => {
     const text = String(value ?? "").replace(/\r\n?/g, "\n");
@@ -873,6 +876,122 @@
     return out;
   }
 
+  const SEMANTIC_GROUPS = [
+    ["car", "auto", "vehicle", "motor", "accident", "crash", "collision", "fnol", "claim", "claims", "notification", "notifications", "loss"],
+    ["solvency", "capital", "reserve", "reserving", "actuarial", "ibnr", "triangle", "triangles", "scr", "risk", "regulatory"],
+    ["policy", "policies", "policyholder", "coverage", "endorsement", "underwriting", "quote", "quotes", "renewal", "premium", "premiums", "tariff", "pricing"],
+    ["fraud", "suspicious", "investigation", "siu", "anomaly", "abuse"],
+    ["customer", "client", "party", "household", "person", "identity", "consent", "gdpr", "kyc", "crm"],
+    ["invoice", "billing", "payment", "payments", "payout", "settlement", "ledger", "accounting", "ifrs", "finance", "reconciliation", "cash"],
+    ["reinsurance", "treaty", "cedant", "catastrophe", "cat", "natcat", "exposure", "accumulation"],
+    ["broker", "agent", "distribution", "commission", "channel", "sales", "partner"],
+    ["investment", "portfolio", "asset", "assets", "bond", "equity", "yield", "treasury", "alm"],
+    ["health", "life", "annuity", "pension", "mortality", "benefit", "medical"],
+  ];
+  const SEMANTIC_SYNONYMS = (() => {
+    const map = new Map();
+    SEMANTIC_GROUPS.forEach(group => {
+      const set = new Set(group);
+      group.forEach(w => {
+        const existing = map.get(w) || new Set();
+        set.forEach(s => existing.add(s));
+        map.set(w, existing);
+      });
+    });
+    return map;
+  })();
+
+  function semanticTokens(text) {
+    return (String(text || "").toLowerCase().match(/[a-z0-9]{2,}/g) || []);
+  }
+
+  function localSemanticSearch(candidates, query) {
+    const rawTokens = [...new Set(semanticTokens(query))];
+    if (!rawTokens.length) return [];
+    const expanded = new Set(rawTokens);
+    rawTokens.forEach(t => {
+      const syns = SEMANTIC_SYNONYMS.get(t);
+      if (syns) syns.forEach(s => expanded.add(s));
+    });
+    const scored = [];
+    for (const p of candidates) {
+      const domainName = domains[p.domain]?.name || p.domain;
+      const capName = capabilities(domains[p.domain])?.find(c => c.aisle === p.aisle)?.name || "";
+      const portText = p.outputPorts.map(port => {
+        const c = data.contracts[port.contractId]?.doc;
+        const cols = (c?.schema || []).flatMap(s => s.properties || []).map(pr => `${pr.name} ${pr.description || ""}`).join(" ");
+        return `${port.name} ${cols}`;
+      }).join(" ");
+      const hay = `${p.id} ${p.name} ${typeof p.description === "string" ? p.description : [p.description?.purpose, p.description?.usage].filter(Boolean).join(" ")} ${domainName} ${capName} ${portText}`.toLowerCase();
+      const hayTokens = new Set(semanticTokens(hay));
+      let score = 0;
+      const matched = [];
+      rawTokens.forEach(t => {
+        if (hayTokens.has(t) || hay.includes(t)) { score += 1.0; matched.push(t); }
+      });
+      expanded.forEach(t => {
+        if (!rawTokens.includes(t) && hayTokens.has(t)) { score += 0.45; if (matched.length < 5) matched.push(t); }
+      });
+      if (score > 0) {
+        scored.push({
+          p,
+          score: Number(Math.min(0.99, score / Math.max(1.2, rawTokens.length + 0.5)).toFixed(2)),
+          matchedOn: [...new Set(matched)].slice(0, 5),
+        });
+      }
+    }
+    return scored.sort((a, b) => b.score - a.score || a.p.name.localeCompare(b.p.name));
+  }
+
+  function semanticCacheKey(query) {
+    return `${query.trim().toLowerCase()}|${state.hall || ""}|${state.scope}`;
+  }
+
+  function scheduleSemanticSearch(query) {
+    const trimmed = query.trim();
+    const key = semanticCacheKey(trimmed);
+    if (!agentUi.available || !trimmed) return;
+    if (semanticUi.query === key && !semanticUi.error) return;
+    clearTimeout(semanticTimer);
+    semanticUi.loading = true;
+    semanticUi.error = "";
+    semanticTimer = setTimeout(async () => {
+      const params = new URLSearchParams({q: trimmed, limit: "25"});
+      if (state.hall) params.set("domain", state.hall);
+      if (state.scope !== "Group") params.set("business_unit", state.scope);
+      try {
+        const res = await fetch(`api/semantic-search?${params.toString()}`, {credentials: "same-origin", headers: {Accept: "application/json"}});
+        if (!res.ok) throw new Error(`Semantic search failed (${res.status}).`);
+        const body = await res.json();
+        if (semanticCacheKey(state.query) !== key) return;
+        semanticUi.query = key;
+        semanticUi.mode = body.mode || "local_semantic";
+        semanticUi.items = Array.isArray(body.results) ? body.results : [];
+        semanticUi.error = "";
+      } catch (err) {
+        if (semanticCacheKey(state.query) !== key) return;
+        semanticUi.error = err.message || "Semantic search unavailable.";
+      } finally {
+        semanticUi.loading = false;
+        if (location.hash.startsWith("#/find") && state.directoryMode === "semantic") renderFind(false);
+      }
+    }, 180);
+  }
+
+  function semanticRows(items, modeLabel) {
+    if (!state.query.trim()) {
+      return `<div class="empty-state"><h3>Search by business concept</h3><p>Describe what you need in plain language — for example <code>car accident reporting</code>, <code>solvency capital reserve</code>, or <code>fraud investigation</code>. Matching products rank by conceptual relevance.</p></div>`;
+    }
+    const banner = `<div class="semantic-banner" data-semantic-mode="${esc(modeLabel)}"><span class="semantic-badge">${esc(modeLabel === "vector_search" ? "Vector Search" : modeLabel === "local_semantic" ? "Semantic index" : "Conceptual match")}</span><span>${semanticUi.loading ? "Refining ranking from server…" : semanticUi.error ? `Showing local conceptual match (${esc(semanticUi.error)})` : `Conceptual matches for '${esc(state.query.trim())}'`}</span></div>`;
+    if (!items.length) {
+      return `${banner}<div class="empty-state"><h3>No conceptual match</h3><p>No product matched '${esc(state.query.trim())}' within the active filters.</p><button class="text-button" data-action="clear-filters">Clear the search and filters</button></div>`;
+    }
+    return banner + items.map(({p, score, matchedOn}) => {
+      const descText = typeof p.description === "string" ? p.description : (p.description?.purpose || "");
+      return `<article class="directory-row semantic-row" data-semantic-row="${esc(p.id)}" data-row="${esc(p.id)}" tabindex="0"><div class="directory-top">${chip(p)}<span class="directory-name">${productLink(p)}</span><span class="semantic-score" title="Relevance score">${Math.round(score * 100)}% match</span></div><div class="directory-meta"><span>${esc(ownerName(p))}</span><span>${esc(typeNames[p.type] || p.type)}</span><span>${esc(platformLabel(p.platform))}</span>${cert(p.certification)}</div>${descText ? `<p class="column-desc">${esc(descText)}</p>` : ""}${matchedOn.length ? `<div class="semantic-tags">${matchedOn.map(term => `<span class="column-term-pill">${esc(term)}</span>`).join("")}</div>` : ""}</article>`;
+    }).join("");
+  }
+
   function columnRows(items) {
     if (!items.length) return `<div class="empty-state"><h3>No matching column</h3><p>No documented contract column matches '${esc(state.query || "these filters")}'.</p><button class="text-button" data-action="clear-filters">Clear the search and filters</button></div>`;
     return items.map(({p, port, prop, defs, quality}) => `<article class="directory-row column-row" data-column-row="${esc(p.id)}/${esc(port.id)}/${esc(prop.name)}" data-jump-product="${esc(p.id)}" data-jump-port="${esc(port.id)}" data-jump-column="${esc(prop.name)}" tabindex="0" aria-label="Open column ${esc(prop.name)} on ${esc(p.name)}"><div class="directory-top column-top"><a class="column-name-link" href="#/product/${esc(p.id)}" data-jump-product="${esc(p.id)}" data-jump-port="${esc(port.id)}" data-jump-column="${esc(prop.name)}"><code>${esc(prop.name)}</code></a><span class="column-type">${esc(prop.logicalType || "string")}${prop.semanticType ? ` · ${esc(prop.semanticType)}` : ""}</span><span class="column-quality">${propertyQualityCell(quality)}</span></div><div class="directory-meta column-meta">${chip(p, "small")}<span class="column-product-label">${esc(p.name)}</span><span class="quiet">· ${esc(port.name)}</span>${defs.slice(0, 2).map(t => `<span class="column-term-pill" title="${esc(t.id)}">${esc(t.name)}</span>`).join("")}</div>${prop.description ? `<p class="column-desc">${esc(prop.description)}</p>` : ""}</article>`).join("");
@@ -890,11 +1009,37 @@
     const oldScroll = resetPage ? 0 : main.querySelector("#directory-list")?.scrollTop || 0;
     const base = scoped();
     const isColumns = state.directoryMode === "columns";
-    const foundCols = isColumns ? matchingColumns(base.filter(matchesFiltersOnly)) : [];
+    const isSemantic = state.directoryMode === "semantic";
+    const filterEligible = base.filter(matchesFiltersOnly);
+    const eligibleSet = new Set(filterEligible.map(p => p.id));
+    let semanticMatches = [];
+    let semanticModeLabel = "local";
+    if (isSemantic) {
+      const q = state.query.trim();
+      const key = semanticCacheKey(q);
+      if (q) {
+        if (agentUi.available && semanticUi.query === key && !semanticUi.error && semanticUi.items.length) {
+          semanticModeLabel = semanticUi.mode || "local_semantic";
+          semanticMatches = semanticUi.items
+            .map(item => ({
+              p: byId[item.product_id || item.id],
+              score: Number(item.score ?? 0.5),
+              matchedOn: Array.isArray(item.matched_on) ? item.matched_on : [],
+            }))
+            .filter(item => item.p && eligibleSet.has(item.p.id));
+        } else {
+          semanticMatches = localSemanticSearch(filterEligible, q);
+          if (agentUi.available) scheduleSemanticSearch(q);
+        }
+      }
+    }
+    const foundCols = isColumns ? matchingColumns(filterEligible) : [];
     const found = isColumns
       ? sortDirectory([...new Map(foundCols.map(item => [item.p.id, item.p])).values()])
-      : sortDirectory(base.filter(matches));
-    const totalItems = isColumns ? foundCols.length : found.length;
+      : isSemantic
+        ? (state.query.trim() ? semanticMatches.map(item => item.p) : filterEligible)
+        : sortDirectory(base.filter(matches));
+    const totalItems = isColumns ? foundCols.length : isSemantic ? semanticMatches.length : found.length;
     if (state.selected && !found.some(p => p.id === state.selected)) {
       state.selected = null;
       if (!state.aisle) state.markedAisle = null;
@@ -915,10 +1060,18 @@
       ? `<div class="guide-note" role="note"><span>New here?<span class="sr-only"> Five short tours show how to run products, find data, change contracts and steer the marketplace.</span></span><a href="#/guide">Open the guide</a><button type="button" class="text-button" data-action="dismiss-guide-note" aria-label="Dismiss guide note">Dismiss</button></div>` : "";
     const platformKeys = [...new Set([...platformOrder, ...base.map(p => p.platform)])].filter(key => base.some(p => p.platform === key));
     const platformOptions = platformKeys.map(key => [key, `${platformLabel(key)} (${base.filter(p => p.platform === key).length})`]);
-    const modeSwitch = `<div class="directory-mode-switch" role="group" aria-label="Directory view"><button type="button" data-directory-mode="products" aria-pressed="${!isColumns}">Products</button><button type="button" data-directory-mode="columns" aria-pressed="${isColumns}">Columns</button></div>`;
-    const sortControl = isColumns ? "" : `<label class="directory-sort">Sort <select id="directory-sort" aria-label="Sort directory"><option value="hall" ${state.directorySort === "hall" ? "selected" : ""}>Hall order</option><option value="stars" ${state.directorySort === "stars" ? "selected" : ""}>Most starred</option><option value="recent" ${state.directorySort === "recent" ? "selected" : ""}>Recently changed</option></select></label>`;
-    const countLabel = isColumns ? `${fmt(foundCols.length)} ${foundCols.length === 1 ? "column" : "columns"}` : `${fmt(found.length)} ${found.length === 1 ? "product" : "products"}`;
-    const renderRows = () => isColumns ? columnRows(foundCols.slice(0, state.directoryLimit)) : directoryRows(found.slice(0, state.directoryLimit));
+    const modeSwitch = `<div class="directory-mode-switch" role="group" aria-label="Directory view"><button type="button" data-directory-mode="products" aria-pressed="${!isColumns && !isSemantic}">Products</button><button type="button" data-directory-mode="columns" aria-pressed="${isColumns}">Columns</button><button type="button" data-directory-mode="semantic" aria-pressed="${isSemantic}">Semantic</button></div>`;
+    const sortControl = (isColumns || isSemantic) ? "" : `<label class="directory-sort">Sort <select id="directory-sort" aria-label="Sort directory"><option value="hall" ${state.directorySort === "hall" ? "selected" : ""}>Hall order</option><option value="stars" ${state.directorySort === "stars" ? "selected" : ""}>Most starred</option><option value="recent" ${state.directorySort === "recent" ? "selected" : ""}>Recently changed</option></select></label>`;
+    const countLabel = isColumns
+      ? `${fmt(foundCols.length)} ${foundCols.length === 1 ? "column" : "columns"}`
+      : isSemantic
+        ? `${fmt(semanticMatches.length)} ${semanticMatches.length === 1 ? "match" : "matches"}`
+        : `${fmt(found.length)} ${found.length === 1 ? "product" : "products"}`;
+    const renderRows = () => isColumns
+      ? columnRows(foundCols.slice(0, state.directoryLimit))
+      : isSemantic
+        ? semanticRows(semanticMatches.slice(0, state.directoryLimit), semanticModeLabel)
+        : directoryRows(found.slice(0, state.directoryLimit));
     const markup = `<div class="page-heading find-heading"><h1>Find a data product</h1>${firstRunNotice}<span class="quiet">${data.domains.length} halls · ${data.domains.reduce((n, d) => n + d.capabilities.length, 0)} capability aisles</span></div>
       <div class="find-notices">${renderAnnouncementBanners(data.announcements, "global")}${nonMemberNotice}</div>
       <div class="find-controls${state.filtersOpen ? " show-all" : ""}"><button class="filters-toggle" data-action="toggle-filters" aria-expanded="${Boolean(state.filtersOpen)}" aria-controls="find-filter-controls">${icon("filter", true)}Filters</button><div class="find-filter-controls" id="find-filter-controls"><div class="find-lede"><p>Browse the halls. Explore a stand. Put the data to use.</p><p class="summary-line"><strong>${domainCount} global domain products</strong> · <strong>${registryCount} BU products listed for the registry</strong> · ${certified}% certified · ${global.filter(p => p.health.sla === "breached").length} SLA breaches today${state.scope !== "Group" ? ` · <strong>${base.length - global.length} local products in ${bus[state.scope].name}</strong>` : ""}<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p></div>
@@ -926,7 +1079,7 @@
       <div class="filter-chips">${filterMenu("type", "Type", Object.entries(typeNames))}${filterMenu("kind", "Port kind", [...new Set(Object.values(kinds).map(k => k.group))].map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)]))}${filterMenu("platform", "Platform", platformOptions)}${filterMenu("certification", "Certification", ["gold", "silver", "bronze", "none"].map(v => [v, v === "none" ? "None" : v.charAt(0).toUpperCase() + v.slice(1)]))}${filterMenu("status", "Status", ["active", "deprecated", "draft", "proposed", "retired"].map(v => [v, v.charAt(0).toUpperCase() + v.slice(1)]))}<button class="filter-chip" data-action="watching-filter" aria-pressed="${state.watchingOnly}">${icon("watch", true)}Watching</button><button class="filter-chip" data-action="stars-filter" aria-pressed="${state.starsOnly}">${icon("star", true)}My stars</button>${filtered ? `<button class="text-button" data-action="clear-filters">Clear filters${state.hall ? ` · ${state.hall}` : ""}${state.policy ? ` · ${state.policy}` : ""}</button>` : ""}</div><div class="save-view-tools">${savedViewControls()}</div></div></div></div>
       <div class="find-workspace${filtered && found.length <= 10 ? " is-focused-search" : ""}"><section aria-labelledby="plan-title"><div class="workspace-title"><h2 id="plan-title">The hall plan</h2><div class="plan-key"><span><i class="key-stand"></i>Aisle</span><span><i class="key-stand lit"></i>Lit stands · matching share</span></div></div>
       <div class="plan-scroll" tabindex="0" aria-label="Hall plan; arrow keys move between aisles"><div class="hall-plan">${Object.entries(data.meta.families).map(([family, name], index) => `<div class="hall-row family-${family}"><div class="family-label"><strong>${family}</strong><span>${name}</span><span class="family-total" data-family-total="${family}"></span></div><div class="hall-grid">${data.domains.filter(d => d.family === family).map(d => `<section class="hall" aria-label="Hall ${d.hall}: ${esc(d.name)}"><div class="hall-sign">${hallChip(d.hall)}<span class="hall-name">${esc(d.name.replace(/ Management$/, ""))}</span><span class="hall-total" data-hall-total="${d.hall}"></span></div>${capabilities(d).map(capability => `<button class="aisle${capability.aisle === 0 ? " aisle-domain" : ""}" data-aisle="${d.hall}·${String(capability.aisle).padStart(2, "0")}" data-hall="${d.hall}" data-aisle-number="${capability.aisle}" style="--delay:${index * 24}ms" aria-pressed="false" tabindex="-1" aria-describedby="stand-tooltip"><span class="aisle-number">${String(capability.aisle).padStart(2, "0")}</span><span class="aisle-name">${esc(capability.name)}</span><span class="aisle-count"></span><span class="aisle-track"><span class="aisle-strip"><span class="aisle-fill"></span></span></span></button>`).join("")}</section>`).join("")}</div></div>`).join("")}</div></div><p class="plan-help">Strip lengths use a square-root scale within each hall. Select an aisle to filter the directory. Arrow keys move; Enter selects; Esc clears.</p></section>
-      <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools">${modeSwitch}${sortControl}<span class="quiet" id="result-count">${countLabel}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="${isColumns ? "Column directory" : "Product directory"}" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : renderRows()}</div><div class="directory-pagination"><span id="page-count">${totalItems ? `Showing 1 to ${Math.min(totalItems, state.directoryLimit)} of ${fmt(totalItems)}` : "Showing 0 of 0"}</span><div class="pagination-actions">${totalItems > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}<button type="button" class="export-csv-btn" data-action="request-new-product">Request a new product</button><button type="button" class="export-csv-btn" data-action="export-directory-csv" ${totalItems ? "" : "disabled"}>Export CSV</button></div></div></div></section></div>`;
+      <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools">${modeSwitch}${sortControl}<span class="quiet" id="result-count">${countLabel}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="${isColumns ? "Column directory" : isSemantic ? "Semantic search results" : "Product directory"}" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : renderRows()}</div><div class="directory-pagination"><span id="page-count">${totalItems ? `Showing 1 to ${Math.min(totalItems, state.directoryLimit)} of ${fmt(totalItems)}` : "Showing 0 of 0"}</span><div class="pagination-actions">${totalItems > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}<button type="button" class="export-csv-btn" data-action="request-new-product">Request a new product</button><button type="button" class="export-csv-btn" data-action="export-directory-csv" ${totalItems ? "" : "disabled"}>Export CSV</button></div></div></div></section></div>`;
     if (existingPlan) {
       const next = document.createElement("div"); next.innerHTML = markup;
       [".page-heading", ".find-notices", ".find-controls"].forEach(selector => main.querySelector(selector).replaceWith(next.querySelector(selector)));
@@ -942,7 +1095,7 @@
         list.innerHTML = renderRows(); list.setAttribute("aria-busy", "false"); updateGuide(foundCols.length, found.length);
       }, 300);
     } else updateGuide(foundCols.length, found.length);
-    announce(isColumns ? `${foundCols.length} columns found across ${found.length} products.` : `${found.length} products found.`);
+    announce(isColumns ? `${foundCols.length} columns found across ${found.length} products.` : isSemantic ? `${semanticMatches.length} semantic matches found.` : `${found.length} products found.`);
   }
 
   function updateAisles(base, found, filtered) {
@@ -1652,7 +1805,7 @@
 
   function renderContracts(p) {
     const ownerAction = isOwner(p) ? `<div class="port-owner-actions"><button data-action="change" data-product="${p.id}" data-change="add-port">${icon("plus", true)}Add an output port</button></div>` : "";
-    return ownerAction + p.outputPorts.map(port => {
+    return ownerAction + renderProductIncidents(p) + p.outputPorts.map(port => {
       const {doc: contract, registry} = data.contracts[port.contractId];
       const properties = contract.schema.flatMap(schema => schema.properties);
       const results = registry.property_results;
@@ -2466,8 +2619,8 @@
     try {
       const response = await fetch(`api/${path}`, {method: body === undefined ? "GET" : "POST", cache: "no-store", credentials: "same-origin", signal: controller.signal,
         ...(body === undefined ? {} : {headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})});
-      const result = await response.json();
-      if (!response.ok) throw Error(typeof result.detail === "string" ? result.detail : "Check the form fields and try again.");
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status}).`);
       return result;
     } finally { clearTimeout(timer); }
   }
@@ -2576,13 +2729,187 @@
     } finally { agentUi.busy = false; button.disabled = false; button.removeAttribute("aria-busy"); }
   }
 
+  function currentIncidents() {
+    return agentUi.available ? incidentsUi.items : state.incidents;
+  }
+
+  function incidentSeverityBadge(severity) {
+    const s = ["critical", "warning", "info"].includes(severity) ? severity : "warning";
+    const mark = s === "critical" ? "!" : s === "warning" ? "▲" : "i";
+    return `<span class="incident-sev sev-${s}"><span aria-hidden="true">${mark}</span> ${esc(s)}</span>`;
+  }
+
+  async function loadIncidents() {
+    if (!agentUi.available || incidentsUi.loading) return;
+    incidentsUi.loading = true; incidentsUi.error = "";
+    try {
+      const res = await fetch("api/incidents", {credentials: "same-origin", headers: {Accept: "application/json"}});
+      if (!res.ok) throw new Error(`Could not load incidents (${res.status}).`);
+      const body = await res.json();
+      incidentsUi.items = Array.isArray(body.incidents) ? body.incidents : [];
+      incidentsUi.loaded = true;
+    } catch (err) {
+      incidentsUi.error = err.message || "Could not load incidents.";
+    } finally {
+      incidentsUi.loading = false;
+      if (location.hash === "#/tasks") renderTasks();
+      else if (location.hash.startsWith("#/product/") && state.tab === "Ports and contracts") {
+        const p = currentProduct();
+        if (p) renderProduct(p.id);
+      }
+    }
+  }
+
+  function renderProductIncidents(p) {
+    const active = currentIncidents().filter(inc => inc.product_id === p.id && inc.status !== "resolved");
+    if (!active.length) return "";
+    return `<section class="product-incidents" data-product-incidents="${esc(p.id)}" aria-label="Active incidents"><h3>${icon("alert", true)}${active.length} active ${active.length === 1 ? "incident" : "incidents"} on this product</h3><ul>${active.map(inc => `<li>${incidentSeverityBadge(inc.severity)}<span class="incident-status st-${esc(inc.status)}">${esc(inc.status)}</span><strong>${esc(inc.title)}</strong><a href="#/tasks">Manage in My tasks ${icon("arrow", true)}</a></li>`).join("")}</ul></section>`;
+  }
+
+  function renderIncidentWorkbench() {
+    const items = currentIncidents();
+    const openCount = items.filter(inc => inc.status !== "resolved").length;
+    const visibleProducts = products.filter(canBrowse);
+    const productOptions = visibleProducts.map(p => `<option value="${esc(p.id)}">${code(p)} · ${esc(p.name)}</option>`).join("");
+    const statusNote = incidentsUi.error
+      ? `<p class="form-error" role="alert">${esc(incidentsUi.error)} <button type="button" class="text-button" data-incidents-retry>Retry</button></p>`
+      : incidentsUi.loading && !incidentsUi.loaded
+        ? `<p class="quiet">Loading incidents…</p>`
+        : "";
+    const cards = items.length
+      ? `<ul class="incident-list">${items.map(inc => {
+          const p = byId[inc.product_id];
+          const prodLabel = p && canBrowse(p) ? `${chip(p, "small")} ${productLink(p)}` : `<code>${esc(inc.product_id)}</code>`;
+          const nextStates = inc.status === "open"
+            ? [["acknowledged", "Acknowledge"], ["mitigating", "Start mitigating"], ["resolved", "Resolve"]]
+            : inc.status === "acknowledged"
+              ? [["mitigating", "Start mitigating"], ["resolved", "Resolve"]]
+              : inc.status === "mitigating"
+                ? [["resolved", "Resolve"]]
+                : [];
+          const controls = nextStates.length
+            ? `<div class="incident-controls">
+                <label>Assignee<input type="text" data-incident-assignee="${esc(inc.id)}" value="${esc(inc.assignee || "")}" placeholder="Owner or steward"></label>
+                <label>Root cause<input type="text" data-incident-root-cause="${esc(inc.id)}" value="${esc(inc.root_cause_category || "")}" placeholder="e.g. schema_drift, upstream_delay"></label>
+                <label>Resolution note<input type="text" data-incident-resolution="${esc(inc.id)}" value="${esc(inc.resolution_note || "")}" placeholder="Short summary of action taken"></label>
+                <div class="incident-actions">${nextStates.map(([st, lbl]) => `<button type="button" data-incident-transition="${st}" data-incident-id="${esc(inc.id)}" ${incidentsUi.busy ? "disabled" : ""}>${esc(lbl)}</button>`).join("")}</div>
+              </div>`
+            : "";
+          return `<li class="incident-card" data-incident-row="${esc(inc.id)}" data-incident-status="${esc(inc.status)}">
+            <div class="incident-head">${incidentSeverityBadge(inc.severity)}<span class="incident-status st-${esc(inc.status)}">${esc(inc.status)}</span><h3>${esc(inc.title)}</h3></div>
+            <div class="incident-meta"><span>${prodLabel}</span>${inc.created_by_label ? `<span>Reported by ${esc(inc.created_by_label)}</span>` : ""}${inc.assignee ? `<span>Assignee: <strong>${esc(inc.assignee)}</strong></span>` : ""}${inc.root_cause_category ? `<span>Root cause: <code>${esc(inc.root_cause_category)}</code></span>` : ""}</div>
+            ${inc.summary ? `<p>${esc(inc.summary)}</p>` : ""}
+            ${inc.resolution_note ? `<p class="quiet"><strong>Resolution:</strong> ${esc(inc.resolution_note)}</p>` : ""}
+            ${controls}
+          </li>`;
+        }).join("")}</ul>`
+      : `<p class="quiet">No incidents reported yet. Use "Report an incident" above to track a contract breach, freshness delay, or quality regression.</p>`;
+    return `<section class="section incident-workbench" id="incident-workbench" aria-labelledby="incidents-heading">
+      <div class="incident-workbench-head"><h2 class="section-heading" id="incidents-heading">Incidents</h2><span class="quiet" data-incident-count>${openCount} open · ${items.length} total</span></div>
+      ${statusNote}
+      <details class="incident-create" id="incident-create-details"><summary>${icon("plus", true)}Report an incident</summary>
+        <form id="incident-create-form" class="incident-form">
+          <label class="field">Data product<select id="incident-product" required>${productOptions}</select></label>
+          <label class="field">Severity<select id="incident-severity"><option value="warning">Warning</option><option value="critical">Critical</option><option value="info">Info</option></select></label>
+          <label class="field field-wide">Title<input id="incident-title" type="text" required maxlength="180" placeholder="Short summary of the quality or SLA issue"></label>
+          <label class="field field-wide">Impact and details<textarea id="incident-summary" rows="2" required maxlength="2000" placeholder="What failed, which consumers are affected, and what checks confirmed it"></textarea></label>
+          <div class="field-wide"><button type="submit" class="primary" ${incidentsUi.busy ? "disabled" : ""}>Report incident</button><p class="form-error" id="incident-form-error" role="alert" hidden></p></div>
+        </form>
+      </details>
+      ${cards}
+    </section>`;
+  }
+
+  async function submitNewIncident(form) {
+    if (incidentsUi.busy) return;
+    const product_id = form.querySelector("#incident-product")?.value || "";
+    const severity = form.querySelector("#incident-severity")?.value || "warning";
+    const title = form.querySelector("#incident-title")?.value.trim() || "";
+    const summary = form.querySelector("#incident-summary")?.value.trim() || "";
+    const errEl = form.querySelector("#incident-form-error");
+    if (!product_id || !title || !summary) {
+      if (errEl) { errEl.textContent = "Product, title, and details are required."; errEl.hidden = false; }
+      return;
+    }
+    if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
+    incidentsUi.busy = true;
+    try {
+      let created;
+      if (agentUi.available) {
+        created = await agentRequest("incidents", {product_id, severity, title, summary});
+        incidentsUi.items = [created, ...incidentsUi.items];
+        incidentsUi.loaded = true;
+      } else {
+        const now = new Date().toISOString();
+        created = {
+          id: `inc-${Date.now().toString(36)}`,
+          product_id, port_id: null, source_write_id: null,
+          title, severity, summary, status: "open",
+          assignee: null, root_cause_category: null, resolution_note: null,
+          created_by: data.meta.user.id || "local",
+          created_by_label: data.meta.user.name || "Current user",
+          created_at: now, updated_at: now,
+        };
+        state.incidents = [created, ...state.incidents];
+        writeStore("incidents", state.incidents);
+      }
+      incidentsUi.busy = false;
+      renderTasks();
+      toast("Incident reported");
+    } catch (err) {
+      incidentsUi.busy = false;
+      if (errEl) { errEl.textContent = err.message || "Could not create incident."; errEl.hidden = false; }
+    } finally {
+      incidentsUi.busy = false;
+    }
+  }
+
+  async function transitionIncident(incidentId, nextStatus, button) {
+    if (incidentsUi.busy) return;
+    const card = button.closest("[data-incident-row]");
+    const assignee = card?.querySelector("[data-incident-assignee]")?.value.trim() || "";
+    const root_cause_category = card?.querySelector("[data-incident-root-cause]")?.value.trim() || "";
+    const resolution_note = card?.querySelector("[data-incident-resolution]")?.value.trim() || "";
+    const payload = {status: nextStatus};
+    if (assignee) payload.assignee = assignee;
+    if (root_cause_category) payload.root_cause_category = root_cause_category;
+    if (resolution_note) payload.resolution_note = resolution_note;
+    incidentsUi.busy = true; button.disabled = true;
+    try {
+      if (agentUi.available) {
+        const updated = await agentRequest(`incidents/${encodeURIComponent(incidentId)}/transition`, payload);
+        incidentsUi.items = incidentsUi.items.map(item => item.id === incidentId ? updated : item);
+      } else {
+        const now = new Date().toISOString();
+        state.incidents = state.incidents.map(item => item.id === incidentId ? {
+          ...item,
+          status: nextStatus,
+          assignee: assignee || item.assignee,
+          root_cause_category: root_cause_category || item.root_cause_category,
+          resolution_note: resolution_note || item.resolution_note,
+          updated_at: now,
+        } : item);
+        writeStore("incidents", state.incidents);
+      }
+      incidentsUi.busy = false;
+      renderTasks();
+      toast(`Incident marked ${nextStatus}`);
+    } catch (err) {
+      incidentsUi.busy = false;
+      incidentsUi.error = err.message || "Could not update incident.";
+      renderTasks();
+    } finally {
+      incidentsUi.busy = false;
+    }
+  }
+
   function renderTasks() {
     const mine = (data.tasks || []).filter(task => data.meta.user.groups.includes(task.group));
     const filtered = state.taskKind === "all" ? mine : mine.filter(task => task.kind === state.taskKind);
     const kindButtons = [["all", `All (${mine.length})`], ...Object.entries(taskKindNames).map(([key, label]) => [key, `${label} (${mine.filter(t => t.kind === key).length})`])];
     main.innerHTML = `<div class="page-heading"><div><h1>My tasks</h1><p>Actions from the registry and Git for your groups (${esc(data.meta.user.groups.join(", "))}).</p></div><span class="quiet">${mine.length} open</span></div>
     <p class="summary-line">Access requests to approve live in the access management system. <a href="https://access.example/requests" target="_blank" rel="noopener">Open access management approvals ${icon("external", true)}</a><span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p>
-    ${renderAgentApprovals()}<h2 class="section-heading agent-registry-heading">Registry and repository tasks</h2><div class="task-filters" role="group" aria-label="Filter tasks by kind">${kindButtons.map(([key, label]) => `<button class="filter-chip" data-task-kind="${key}" aria-pressed="${state.taskKind === key}">${esc(label)}</button>`).join("")}</div>
+    ${renderAgentApprovals()}${renderIncidentWorkbench()}<h2 class="section-heading agent-registry-heading">Registry and repository tasks</h2><div class="task-filters" role="group" aria-label="Filter tasks by kind">${kindButtons.map(([key, label]) => `<button class="filter-chip" data-task-kind="${key}" aria-pressed="${state.taskKind === key}">${esc(label)}</button>`).join("")}</div>
     ${filtered.length ? `<div class="table-scroll"><table class="tasks-table"><caption class="sr-only">Open tasks for your groups</caption><thead><tr><th>Kind</th><th>Product</th><th>What to do</th><th>Due or age</th><th>Action</th></tr></thead><tbody>${filtered.map(task => {
       const p = byId[task.product];
       const link = task.external
@@ -3327,7 +3654,7 @@
     const failed = checks.filter(check => !check.ok);
     const choosingPort = view.change === "add-port" && view.portStep === 1;
     const checklist = view.checked ? `<ul class="publish-checklist" data-owner-checklist>${checks.map(item => `<li class="publish-check" data-owner-check="${item.id}" data-check-result="${item.ok ? "pass" : "fail"}"><span class="check-badge ${item.ok ? "pass" : "fail"}">${icon(item.ok ? "check" : "close", true)}${item.ok ? "Pass" : "Fail"}</span><span>${esc(item.label)}</span><small>${esc(item.detail)}</small></li>`).join("")}</ul><p class="${failed.length ? "form-error" : "panel-note"}" role="status">${failed.length ? `Cannot open pull request: ${failed.length} checks failed. Correct the fields above and check again.` : "All 5 checks passed. Ready for pull request review."}</p>` : !choosingPort ? `<p class="panel-note">Check lint, mandatory fields, term links, quality rules and naming before opening the pull request.</p>` : "";
-    return `${changeChooser(p, view)}${view.change === "add-port" ? addPortMarkup(p, view) : productDetailsMarkup(view)}${checklist}<div class="panel-actions">${choosingPort ? `<button class="primary" data-action="port-next">Continue to contract${icon("arrow", true)}</button>` : `<button data-action="lint">${icon("check", true)}Check</button><button class="primary" data-action="open-pr" ${view.checked && !failed.length ? "" : "disabled"}>Open pull request${icon("external", true)}</button>`}<span class="draft-status" id="draft-status" role="status">${view.savedAt ? `Draft saved ${savedTime(view.savedAt)}` : ""}</span></div><p class="panel-note">Reviewers: ${esc(reviewers.join(", "))}. A merged pull request changes the product after CI and the release job.</p><p class="panel-note">Sample proposal. Imports and checks are simulated; nothing is sent.</p>`;
+    return `${changeChooser(p, view)}${view.change === "add-port" ? addPortMarkup(p, view) : productDetailsMarkup(view)}${checklist}${view.prError ? `<p class="form-error" data-pr-error role="alert">${esc(view.prError)}</p>` : ""}<div class="panel-actions">${choosingPort ? `<button class="primary" data-action="port-next">Continue to contract${icon("arrow", true)}</button>` : `<button data-action="lint">${icon("check", true)}Check</button><button class="primary" data-action="open-pr" ${view.checked && !failed.length && !view.prBusy ? "" : "disabled"}>${view.prBusy ? "Opening pull request…" : `Open pull request${icon("external", true)}`}</button>`}<span class="draft-status" id="draft-status" role="status">${view.savedAt ? `Draft saved ${savedTime(view.savedAt)}` : ""}</span></div><p class="panel-note">Reviewers: ${esc(reviewers.join(", "))}. A merged pull request changes the product after CI and the release job.</p>${agentUi.available ? "" : `<p class="panel-note">Sample proposal. Imports and checks are simulated; nothing is sent.</p>`}`;
   }
 
   function openPanel(type, product, port, initialChange) {
@@ -3523,6 +3850,14 @@
           : [p.team.name, bus[p.tenant].data_office_group, ...(view.change === "promote" ? ["data_office"] : [])];
     const breakingInfo = view.change === "contract" || view.change === "deprecate" ? detectBreakingChange(p, view) : {breaking: false, reasons: []};
     if (view.phase === "done") {
+      const receipt = view.prReceipt;
+      if (receipt) {
+        const isLive = receipt.mode === "github" && receipt.pr_url;
+        const linkMarkup = isLive
+          ? `<a href="${esc(receipt.pr_url)}" target="_blank" rel="noopener">Open draft pull request #${esc(receipt.pr_number)} ${icon("external", true)}</a>`
+          : `<p class="panel-note">Preview mode (no repository token configured). Ready to branch <code>${esc(receipt.branch)}</code> and update <code>${esc(receipt.file_path)}</code> in <code>${esc(receipt.repository)}</code>.</p>`;
+        return `<div class="state-message" data-pr-receipt="${esc(receipt.mode)}"><h3 class="success">${icon("branch")}${isLive ? `Draft pull request #${esc(receipt.pr_number)} opened` : "Pull request proposal prepared"}</h3><p>Branch <code>${esc(receipt.branch)}</code> · file <code>${esc(receipt.file_path)}</code>. Reviewers: ${esc(reviewers.join(", "))}.</p>${linkMarkup}</div>`;
+      }
       const branch = view.change === "consumer" ? `consumer/${(cDraft.id || p.id).replace(/_/g, "-")}-1` : `change/${p.id.replace(/_/g, "-")}-1`;
       const extraNote = view.change === "publish"
         ? " Status changes from draft to active on merge."
@@ -3569,7 +3904,7 @@
         lintMarkup = `<p class="panel-note">Check the proposal before opening a pull request.</p>`;
       }
     }
-    return `${changeChooser(p, view)}${view.change === "publish" ? publishMarkup : view.change === "consumer" ? consumerMarkup : view.change === "contract" ? `<label class="field">Output port<select id="change-port">${p.outputPorts.map(port => `<option value="${port.id}" ${view.port === port.id ? "selected" : ""}>${esc(port.name)} · /${port.suffix}</option>`).join("")}</select></label><div class="contract-editor-bar"><div class="segmented" aria-label="Contract editor mode">${["form", "yaml"].map(mode => `<button data-editor-mode="${mode}" aria-pressed="${view.mode === mode}">${mode === "form" ? "Form" : "YAML"}</button>`).join("")}</div><label class="button-link excel-import">${icon("file", true)}Import from Excel<input type="file" id="excel-import" accept=".xlsx" class="sr-only"></label></div><div class="contract-start-row"><label class="field">Start a contract · ODCS 3.2.0<select id="contract-import-source"><option value="">Choose a Data Contract CLI source…</option>${contractImportSources.map(src => `<option value="${esc(src.id)}" ${view.importSource === src.id ? "selected" : ""}>${esc(src.label)}</option>`).join("")}</select></label>${view.importCommand ? `<p class="contract-start-cmd" role="status">Command: <code>${esc(view.importCommand)}</code> · Sample draft prefilled below (no command run).</p>` : ""}</div>${view.excelImported ? `<p class="excel-import-notice" role="status">Converted to ODCS 3.2.0 with the Data Contract CLI (<code>datacontract import --format excel</code>); review the result below</p>` : ""}${view.mode === "yaml" ? `<label class="field">ODCS 3.2.0 contract<textarea class="mono" id="change-yaml" rows="18" spellcheck="false">${esc(view.rawYaml ?? yaml(view.draft))}</textarea></label>` : properties.map((prop, i) => `<div class="edit-property"><code>${esc(prop.name)}</code><label>Description<input data-edit-description="${i}" value="${esc(prop.description)}"></label><label>Classification<select data-edit-classification="${i}">${["public", "internal", "confidential", "restricted"].map(value => `<option ${prop.classification === value ? "selected" : ""}>${value}</option>`).join("")}</select></label></div>`).join("")}` : view.change === "contribute" ? `<label class="field">Global domain product<select id="contribution-product">${domainProducts.map(item => `<option value="${item.id}" ${target.id === item.id ? "selected" : ""}>${code(item)} · ${esc(item.name)}</option>`).join("")}</select></label><p class="panel-note">The BU owner and the global domain owner review the part contract and delivery commitment.</p>` : view.change === "promote" ? `<div class="terms"><strong>Global publication</strong><p>The pull request changes the publication to global. Group terms, contracts and browse groups are checked in CI. The Data Office joins the product reviewers.</p><p>Current publication: ${p.publication}.</p></div>` : `<label class="field">Sunset date<input id="sunset-date" type="date" value="${view.sunset ?? "2027-03-31"}"></label><label class="field">Deprecation notice<textarea id="deprecation-notice">${esc(view.notice ?? "Move consumers to the replacement port before the sunset date.")}</textarea></label>`}${lintMarkup}<div class="panel-actions">${view.change !== "publish" ? `<button data-action="lint">${icon("check", true)}Check</button>` : ""}<span class="draft-status" id="draft-status" role="status">${view.savedAt ? `Draft saved ${savedTime(view.savedAt)}` : ""}</span><button class="primary" data-action="open-pr" ${canOpenPr ? "" : "disabled"}>Open pull request${icon("external", true)}</button></div><p class="panel-note">Reviewers: ${esc(reviewers.join(", "))}. A merged pull request changes the product after CI and the release job.</p>`;
+    return `${changeChooser(p, view)}${view.change === "publish" ? publishMarkup : view.change === "consumer" ? consumerMarkup : view.change === "contract" ? `<label class="field">Output port<select id="change-port">${p.outputPorts.map(port => `<option value="${port.id}" ${view.port === port.id ? "selected" : ""}>${esc(port.name)} · /${port.suffix}</option>`).join("")}</select></label><div class="contract-editor-bar"><div class="segmented" aria-label="Contract editor mode">${["form", "yaml"].map(mode => `<button data-editor-mode="${mode}" aria-pressed="${view.mode === mode}">${mode === "form" ? "Form" : "YAML"}</button>`).join("")}</div><label class="button-link excel-import">${icon("file", true)}Import from Excel<input type="file" id="excel-import" accept=".xlsx" class="sr-only"></label></div><div class="contract-start-row"><label class="field">Start a contract · ODCS 3.2.0<select id="contract-import-source"><option value="">Choose a Data Contract CLI source…</option>${contractImportSources.map(src => `<option value="${esc(src.id)}" ${view.importSource === src.id ? "selected" : ""}>${esc(src.label)}</option>`).join("")}</select></label>${view.importCommand ? `<p class="contract-start-cmd" role="status">Command: <code>${esc(view.importCommand)}</code> · Sample draft prefilled below (no command run).</p>` : ""}</div>${view.excelImported ? `<p class="excel-import-notice" role="status">Converted to ODCS 3.2.0 with the Data Contract CLI (<code>datacontract import --format excel</code>); review the result below</p>` : ""}${view.mode === "yaml" ? `<label class="field">ODCS 3.2.0 contract<textarea class="mono" id="change-yaml" rows="18" spellcheck="false">${esc(view.rawYaml ?? yaml(view.draft))}</textarea></label>` : properties.map((prop, i) => `<div class="edit-property"><code>${esc(prop.name)}</code><label>Description<input data-edit-description="${i}" value="${esc(prop.description)}"></label><label>Classification<select data-edit-classification="${i}">${["public", "internal", "confidential", "restricted"].map(value => `<option ${prop.classification === value ? "selected" : ""}>${value}</option>`).join("")}</select></label></div>`).join("")}` : view.change === "contribute" ? `<label class="field">Global domain product<select id="contribution-product">${domainProducts.map(item => `<option value="${item.id}" ${target.id === item.id ? "selected" : ""}>${code(item)} · ${esc(item.name)}</option>`).join("")}</select></label><p class="panel-note">The BU owner and the global domain owner review the part contract and delivery commitment.</p>` : view.change === "promote" ? `<div class="terms"><strong>Global publication</strong><p>The pull request changes the publication to global. Group terms, contracts and browse groups are checked in CI. The Data Office joins the product reviewers.</p><p>Current publication: ${p.publication}.</p></div>` : `<label class="field">Sunset date<input id="sunset-date" type="date" value="${view.sunset ?? "2027-03-31"}"></label><label class="field">Deprecation notice<textarea id="deprecation-notice">${esc(view.notice ?? "Move consumers to the replacement port before the sunset date.")}</textarea></label>`}${lintMarkup}${view.prError ? `<p class="form-error" data-pr-error role="alert">${esc(view.prError)}</p>` : ""}<div class="panel-actions">${view.change !== "publish" ? `<button data-action="lint">${icon("check", true)}Check</button>` : ""}<span class="draft-status" id="draft-status" role="status">${view.savedAt ? `Draft saved ${savedTime(view.savedAt)}` : ""}</span><button class="primary" data-action="open-pr" ${canOpenPr && !view.prBusy ? "" : "disabled"}>${view.prBusy ? "Opening pull request…" : `Open pull request${icon("external", true)}`}</button></div><p class="panel-note">Reviewers: ${esc(reviewers.join(", "))}. A merged pull request changes the product after CI and the release job.</p>`;
   }
 
   function askPanel(view) {
@@ -3661,6 +3996,7 @@
     state.activeView = "";
     state.requests = [];
     state.productRequests = [];
+    state.incidents = [];
     state.dismissedAnnouncements = new Set();
     state.watchingOnly = false;
     state.starsOnly = false;
@@ -3772,7 +4108,7 @@
     main.classList.toggle("group-view", name === "group");
     document.title = `${name === "product" ? byId[id]?.name || "Product" : {mine: "My products", kpis: "Marketplace KPIs", find: "Find", group: "Group view", bu: "My BU", graph: "Product graph", governance: "Governance", guide: "Guide", about: "About", tasks: "My tasks", requests: "My requests"}[name]} · Data Marketplace`;
     routes[name](id);
-    if (["tasks", "product"].includes(name)) loadAgentData();
+    if (["tasks", "product"].includes(name)) { loadAgentData(); loadIncidents(); }
     if (name === "governance") { loadAuditData(); loadProductRequests(); }
     if (name === "product" && state.tab === "Ports and contracts" && state.highlightedColumn && state.highlightedColumn.productId === id) {
       const targetRow = document.querySelector(`[data-contract-port="${CSS.escape(state.highlightedColumn.portId)}"] [data-contract-column="${CSS.escape(state.highlightedColumn.column)}"]`);
@@ -3809,9 +4145,15 @@
     const target = event.target.closest("button, a, [data-row], [data-column-row], [data-scope-option], [data-persona-option], [data-kpi-row]");
     if (!target || target.disabled) return;
     if (target.hasAttribute("data-directory-mode")) {
-      state.directoryMode = target.dataset.directoryMode === "columns" ? "columns" : "products";
+      const m = target.dataset.directoryMode;
+      state.directoryMode = ["columns", "semantic"].includes(m) ? m : "products";
       renderFind();
       document.querySelector(`[data-directory-mode="${state.directoryMode}"]`)?.focus();
+      return;
+    }
+    if (target.hasAttribute("data-incidents-retry")) { loadIncidents(); return; }
+    if (target.hasAttribute("data-incident-transition")) {
+      transitionIncident(target.dataset.incidentId, target.dataset.incidentTransition, target);
       return;
     }
     if (target.hasAttribute("data-jump-column")) {
@@ -3978,13 +4320,24 @@
         break;
       }
       case "export-directory-csv": {
-        const found = scoped().filter(state.directoryMode === "columns" ? matchesFiltersOnly : matches);
+        const filterEligible = scoped().filter(matchesFiltersOnly);
         if (state.directoryMode === "columns") {
-          const cols = matchingColumns(found);
+          const cols = matchingColumns(filterEligible);
           downloadCsv(`marketplace-columns-${state.scope.toLowerCase()}.csv`,
             ["Column", "Business name", "Type", "Semantic type", "Classification", "Product stand", "Product", "Port", "Terms", "Quality"],
             cols.map(c => [c.prop.name, c.prop.businessName || "", c.prop.logicalType || "", c.prop.semanticType || "", c.prop.classification || "", c.standCode, c.p.name, c.port.name, c.defs.map(t => t.id).join("; "), c.quality || ""]));
+        } else if (state.directoryMode === "semantic") {
+          const q = state.query.trim();
+          const key = semanticCacheKey(q);
+          const eligibleSet = new Set(filterEligible.map(p => p.id));
+          const sem = (agentUi.available && semanticUi.query === key && !semanticUi.error && semanticUi.items.length)
+            ? semanticUi.items.map(item => ({p: byId[item.product_id || item.id], score: Number(item.score ?? 0.5), matchedOn: item.matched_on || []})).filter(i => i.p && eligibleSet.has(i.p.id))
+            : localSemanticSearch(filterEligible, q);
+          downloadCsv(`marketplace-semantic-${state.scope.toLowerCase()}.csv`,
+            ["Stand code", "Product ID", "Name", "Domain", "Owner", "Score", "Matched concepts"],
+            sem.map(({p, score, matchedOn}) => [code(p), p.id, p.name, p.domain, ownerName(p), `${Math.round(score * 100)}%`, matchedOn.join("; ")]));
         } else {
+          const found = scoped().filter(matches);
           downloadCsv(`marketplace-products-${state.scope.toLowerCase()}.csv`,
             ["Stand code", "Product ID", "Name", "Domain", "Owner", "Type", "Platform", "Certification", "Status", "SLA"],
             found.map(p => [code(p), p.id, p.name, p.domain, ownerName(p), typeNames[p.type] || p.type, platformLabel(p.platform), p.certification, p.status, p.health.sla]));
@@ -4054,7 +4407,12 @@
           : state.panel.change === "consumer"
             ? (state.panel.checked && consumerChecklist(state.panel.consumerDraft, prod).every(c => c.ok))
             : state.panel.checked;
-        if (ready) { clearTimeout(draftTimer); state.panel.dirty = false; delete state.drafts[state.panel.product]; writeStore("drafts", state.drafts); state.panel.phase = "done"; renderPanel(); announce("Sample pull request 482 opened."); }
+        if (!ready) break;
+        if (agentUi.available) {
+          submitChangePr(prod, state.panel);
+        } else {
+          clearTimeout(draftTimer); state.panel.dirty = false; delete state.drafts[state.panel.product]; writeStore("drafts", state.drafts); state.panel.phase = "done"; renderPanel(); announce("Sample pull request 482 opened.");
+        }
         break;
       }
       default: break;
@@ -4266,8 +4624,10 @@
   panel.addEventListener("input", event => {
     if (state.panel?.type === "change" && state.panel.change !== "publish" && event.target.id !== "excel-import" && event.target.id !== "contract-import-source") {
       state.panel.checked = false;
+      state.panel.prError = "";
       const button = panel.querySelector('[data-action="open-pr"]'); if (button) button.disabled = true;
       panel.querySelector(".lint-result")?.remove();
+      panel.querySelector("[data-pr-error]")?.remove();
       queueDraftSave();
     }
   });
@@ -4309,10 +4669,87 @@
     toast("Product request saved");
   }
 
+  async function submitChangePr(prod, view) {
+    if (view.prBusy) return;
+    view.prBusy = true;
+    view.prError = "";
+    renderPanel();
+    const changeKindMap = {"add-port": "add_port", product: "product_edit"};
+    const change_kind = changeKindMap[view.change] || "contract_change";
+    const port_id = view.change === "contract" ? view.port : null;
+    let patch;
+    let rationale;
+    let file_path = null;
+    let new_content = null;
+    if (view.change === "add-port") {
+      patch = {change: "add_port", port: {name: view.newPort?.name, kind: view.newPort?.kind, location: view.newPort?.location, server: view.newPort?.server}};
+      rationale = `Add output port ${view.newPort?.name || "new port"} to ${prod.name}.`;
+    } else if (view.change === "product") {
+      patch = {change: "product_edit", status: view.productDraft?.status || prod.status, tags: view.productDraft?.tags || []};
+      rationale = `Update product metadata for ${prod.name}.`;
+    } else if (view.change === "deprecate") {
+      patch = {change: "deprecate", sunset_date: view.sunset || "2027-03-31", notice: view.notice || ""};
+      rationale = `Propose deprecation schedule for ${prod.name}.`;
+    } else if (view.change === "publish") {
+      patch = {change: "publish", target_status: "active"};
+      rationale = `Publish ${prod.name} from draft to active.`;
+    } else if (view.change === "promote") {
+      patch = {change: "promote", publication: "global"};
+      rationale = `Promote ${prod.name} to global publication.`;
+    } else if (view.change === "contribute") {
+      patch = {change: "contribute", domain_product: view.domainProduct || ""};
+      rationale = `Contribute ${prod.name} as a BU part to global domain product.`;
+    } else if (view.change === "consumer") {
+      patch = {change: "consumer", consumer_id: view.consumerDraft?.id || "", name: view.consumerDraft?.name || "", kind: view.consumerDraft?.kind || ""};
+      rationale = `Register consumer ${view.consumerDraft?.name || "entry"} for ${prod.name}.`;
+    } else {
+      const props = (view.draft?.schema || []).flatMap(s => s.properties || []).map(pr => ({
+        name: pr.name, description: pr.description || "", classification: pr.classification || "internal"
+      }));
+      patch = {change: "contract", port_id, properties: props.slice(0, 40)};
+      rationale = `Propose ODCS contract update for ${prod.name} (${port_id || "primary port"}).`;
+      const portObj = prod.outputPorts.find(pt => pt.id === port_id);
+      const cEntry = portObj ? data.contracts[portObj.contractId] : null;
+      const srcPath = cEntry?.registry?.source?.path || "";
+      const yamlText = view.rawYaml ?? (view.draft ? yaml(view.draft) : "");
+      const emailLike = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+      if (yamlText && /^(products|domains)\/[A-Za-z0-9._/-]+\.(ya?ml|json)$/.test(srcPath) && new TextEncoder().encode(yamlText).length <= 16 * 1024 && !emailLike.test(yamlText)) {
+        file_path = srcPath;
+        new_content = yamlText;
+      }
+    }
+    const payload = {product_id: prod.id, port_id, change_kind, patch, rationale};
+    if (file_path && new_content) { payload.file_path = file_path; payload.new_content = new_content; }
+    try {
+      const receipt = await agentRequest("prs/propose", payload);
+      if (!receipt || typeof receipt !== "object" || !receipt.mode || !receipt.branch) {
+        throw Error(typeof receipt?.detail === "string" ? receipt.detail : "Pull request could not be created.");
+      }
+      clearTimeout(draftTimer);
+      view.dirty = false;
+      view.prBusy = false;
+      view.prError = "";
+      view.prReceipt = receipt;
+      delete state.drafts[prod.id];
+      writeStore("drafts", state.drafts);
+      view.phase = "done";
+      if (state.panel === view) renderPanel();
+      announce(receipt.mode === "github" && receipt.pr_number ? `Draft pull request ${receipt.pr_number} opened.` : `Pull request proposal prepared on branch ${receipt.branch}.`);
+    } catch (err) {
+      view.prBusy = false;
+      view.prError = err.message || "Could not propose pull request.";
+      if (state.panel === view) {
+        renderPanel();
+        panel.querySelector("[data-pr-error]")?.focus();
+      }
+    }
+  }
+
   document.addEventListener("submit", event => {
     if (event.target.id === "save-view-form") { event.preventDefault(); saveView(); }
     if (event.target.id === "request-form") { event.preventDefault(); submitRequest(); }
     if (event.target.id === "intake-form") { event.preventDefault(); submitIntake(); }
+    if (event.target.id === "incident-create-form") { event.preventDefault(); submitNewIncident(event.target); }
     if (event.target.id === "ask-form") { event.preventDefault(); const question = panel.querySelector("#ask-question").value.trim(); if (question) askQuestion(question); }
   });
 

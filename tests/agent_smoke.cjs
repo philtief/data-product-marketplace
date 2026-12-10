@@ -31,8 +31,10 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
     can_hide: status === "approved" && kind === "feedback", owner_triage: status === "approved" && kind === "data_issue"})));
   const calls = [];
   let malformedWrites = false;
+  let prErrorDetail = "";
+  const incidents = [];
   const indexPattern = `${origin}/index.html*`;
-  const apiPattern = new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/api/(?:agent(?:s|-writes|-audit)|product-requests)(?:[/?].*)?$`);
+  const apiPattern = new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/api/(?:agent(?:s|-writes|-audit)|product-requests|incidents|semantic-search|prs/propose)(?:[/?].*)?$`);
   const auditRows = [
     {id: "0001-a", time: "2026-12-10T10:00:00+00:00", caller: person, caller_label: label, source_client: "Cursor", action_type: "mcp_tool", tool: "search_columns", product_id: null, port_id: null, argument_hash: "a".repeat(64), outcome: "ok", result_count: 4, duration_ms: 11.2, write_id: null},
     {id: "0002-b", time: "2026-12-10T10:01:00+00:00", caller: person, caller_label: label, source_client: "web-app", action_type: "write_decision", tool: "approve_write", product_id: product, port_id: port, argument_hash: "b".repeat(64), outcome: "ok", result_count: 1, duration_ms: 4.5, write_id: "feedback-approved"},
@@ -41,7 +43,9 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
   await page.route(indexPattern, route => route.fulfill({status: 200, contentType: "text/html", body: fs.readFileSync(path.join(root, "prototype/index.html"), "utf8").replace("</head>", '<meta name="marketplace-app" content="true"></head>')}));
   await page.route(apiPattern, async route => {
     const request = route.request(), parsedUrl = new URL(request.url()), pathname = parsedUrl.pathname;
-    calls.push({path: pathname, method: request.method(), body: request.postDataJSON()});
+    const body = request.postData() ? request.postDataJSON() : null;
+    calls.push({path: pathname, method: request.method(), body});
+    let status = 200;
     let result;
     if (pathname === "/api/agent-audit") {
       const actionF = parsedUrl.searchParams.get("action_type") || "";
@@ -50,6 +54,56 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
       result = {entries, store: "lakebase", scope: "mine", next_cursor: null};
     } else if (pathname === "/api/product-requests") {
       result = {requests: [], scope: "self"};
+    } else if (pathname === "/api/incidents" && request.method() === "GET") {
+      result = {incidents};
+    } else if (pathname === "/api/incidents" && request.method() === "POST") {
+      status = 201;
+      const rec = {
+        id: `inc-smoke-${incidents.length + 1}`,
+        product_id: body.product_id, port_id: body.port_id || null, source_write_id: null,
+        title: body.title, severity: body.severity || "warning", summary: body.summary,
+        status: "open", assignee: null, root_cause_category: null, resolution_note: null,
+        created_by: person, created_by_label: label, created_at: created, updated_at: created,
+      };
+      incidents.unshift(rec);
+      result = rec;
+    } else if (/^\/api\/incidents\/[^/]+\/transition$/.test(pathname) && request.method() === "POST") {
+      const incId = pathname.split("/")[3];
+      const rec = incidents.find(item => item.id === incId);
+      if (!rec) { status = 404; result = {detail: "Unknown incident"}; }
+      else {
+        rec.status = body.status;
+        if (body.assignee !== undefined) rec.assignee = body.assignee;
+        if (body.root_cause_category !== undefined) rec.root_cause_category = body.root_cause_category;
+        if (body.resolution_note !== undefined) rec.resolution_note = body.resolution_note;
+        rec.updated_at = created;
+        result = rec;
+      }
+    } else if (pathname === "/api/semantic-search" && request.method() === "GET") {
+      result = {
+        mode: "vector_search",
+        query: parsedUrl.searchParams.get("q") || "",
+        results: [
+          {product_id: product, score: 0.94, matched_on: ["motor", "claims", "notification"]},
+        ],
+      };
+    } else if (pathname === "/api/prs/propose" && request.method() === "POST") {
+      if (prErrorDetail) {
+        result = {detail: prErrorDetail};
+      } else {
+        status = 201;
+        result = {
+          mode: "github",
+          repository: "example-org/motor-claims",
+          base_branch: "main",
+          branch: "mkt/motor-claims-notification-a1b2",
+          file_path: body.file_path || `products/${body.product_id}/proposals/notifications-contract-change-a1b2.proposal.json`,
+          title: `Propose contract update for ${body.product_id}`,
+          draft: true,
+          pr_number: 712,
+          pr_url: "https://git.example/products/pull/712",
+        };
+      }
     } else if (request.method() === "GET") result = {writes: malformedWrites ? null : writes.filter(w => w.status !== "hidden")};
     else {
       const [, , , id, action] = pathname.split("/");
@@ -59,7 +113,7 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
       result.owner_triage = result.status === "approved" && result.kind === "data_issue";
       result.decided_by = person;
     }
-    await route.fulfill({status: 200, contentType: "application/json", body: JSON.stringify(result)});
+    await route.fulfill({status, contentType: "application/json", body: JSON.stringify(result)});
   });
   const visit = async route => { await page.goto(`${origin}/index.html?agent-smoke=1#/${route}`); await page.waitForFunction(() => document.querySelector("main h1")); await page.waitForFunction(() => !document.querySelector("[data-agent-loading]")); };
   try {
@@ -160,7 +214,86 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
     await noOverflow("Governance audit log phone");
     await page.setViewportSize({width: 1440, height: 900});
 
-    assert(calls.every(c => c.path.startsWith("/api/agent-writes") || c.path.startsWith("/api/agent-audit") || c.path.startsWith("/api/product-requests")), "The page never calls /api/agents.");
+    // Incidents workbench: create, transition, product summary strip, and resolve.
+    await visit("tasks");
+    await page.locator("#incident-create-details summary").click();
+    await page.locator("#incident-product").selectOption(product);
+    await page.locator("#incident-severity").selectOption("critical");
+    await page.locator("#incident-title").fill("Daily notifications partition delayed");
+    await page.locator("#incident-summary").fill("Freshness SLA exceeded by 45 minutes after upstream feed retry.");
+    await page.locator('#incident-create-form button[type="submit"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("[data-incident-row]").length === 1);
+    assert(calls.some(c => c.path === "/api/incidents" && c.method === "POST" && c.body.product_id === product));
+    const incCard = page.locator('[data-incident-row="inc-smoke-1"]');
+    assert.equal(await incCard.getAttribute("data-incident-status"), "open");
+    await incCard.locator("[data-incident-assignee]").fill("claims-steward");
+    await incCard.locator("[data-incident-root-cause]").fill("upstream_delay");
+    await incCard.locator('[data-incident-transition="acknowledged"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-incident-row="inc-smoke-1"]')?.dataset.incidentStatus === "acknowledged");
+    assert(calls.some(c => c.path === "/api/incidents/inc-smoke-1/transition" && c.body.status === "acknowledged" && c.body.assignee === "claims-steward"));
+    await page.locator("#incident-workbench").scrollIntoViewIfNeeded();
+    await page.evaluate(() => { document.querySelector("#toast").hidden = true; });
+    await noOverflow("Incident workbench desktop");
+    await page.screenshot({path: path.join(artifactDir, "incident-workbench.png")});
+    await page.setViewportSize({width: 390, height: 844});
+    await noOverflow("Incident workbench phone");
+    await page.setViewportSize({width: 1440, height: 900});
+
+    // Product page shows the active incident strip in Ports and contracts.
+    await visit(`product/${product}`);
+    await page.getByRole("tab", {name: "Ports and contracts", exact: true}).click();
+    await page.locator(`[data-product-incidents="${product}"]`).waitFor();
+    assert((await page.locator(`[data-product-incidents="${product}"]`).innerText()).includes("Daily notifications partition delayed"));
+
+    // Resolve the incident on My tasks.
+    await visit("tasks");
+    const resolveCard = page.locator('[data-incident-row="inc-smoke-1"]');
+    await resolveCard.locator("[data-incident-resolution]").fill("Upstream feed replayed and partition verified.");
+    await resolveCard.locator('[data-incident-transition="resolved"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-incident-row="inc-smoke-1"]')?.dataset.incidentStatus === "resolved");
+    assert((await page.locator("[data-incident-count]").innerText()).includes("0 open"));
+
+    // Find: Semantic search mode invokes /api/semantic-search and renders ranked conceptual matches.
+    await visit("find");
+    await page.locator('[data-directory-mode="semantic"]').click();
+    await page.locator("#global-search").fill("car accident reporting");
+    await page.waitForFunction(() => document.querySelector('[data-semantic-mode="vector_search"]'));
+    assert(calls.some(c => c.path === "/api/semantic-search" && c.method === "GET"));
+    assert(await page.locator(`[data-semantic-row="${product}"]`).isVisible());
+    assert((await page.locator(`[data-semantic-row="${product}"]`).innerText()).includes("94% match"));
+    await noOverflow("Semantic search desktop");
+    await page.screenshot({path: path.join(artifactDir, "semantic-search.png")});
+    await page.setViewportSize({width: 390, height: 844});
+    await noOverflow("Semantic search phone");
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.locator('[data-directory-mode="products"]').click();
+    await page.locator("#global-search").fill("");
+
+    // UI Contract Editor -> POST /api/prs/propose (error preserves draft; success renders live draft PR receipt).
+    await visit(`product/${product}`);
+    await page.locator('[data-action="change"]').first().click();
+    await page.locator("#side-panel [data-edit-description]").first().fill("Unique notification ID updated for direct PR proposal.");
+    await page.locator('#side-panel [data-action="lint"]').click();
+    await page.locator("#side-panel .lint-result").waitFor();
+    prErrorDetail = "Only a product owner, steward or Data Office member may propose a direct PR";
+    await page.locator('#side-panel [data-action="open-pr"]').click();
+    await page.locator("#side-panel [data-pr-error]").waitFor();
+    assert((await page.locator("#side-panel [data-pr-error]").innerText()).includes("Only a product owner"));
+    assert.equal(await page.locator("#side-panel [data-pr-receipt]").count(), 0, "Failed PR keeps draft open.");
+    prErrorDetail = "";
+    await page.locator('#side-panel [data-action="open-pr"]').click();
+    await page.locator('#side-panel [data-pr-receipt="github"]').waitFor();
+    assert(calls.some(c => c.path === "/api/prs/propose" && c.method === "POST" && c.body.product_id === product));
+    const receiptText = await page.locator('#side-panel [data-pr-receipt="github"]').innerText();
+    assert(receiptText.includes("Draft pull request #712 opened"), "Live PR receipt shows PR number.");
+    await noOverflow("Served PR receipt desktop");
+    await page.screenshot({path: path.join(artifactDir, "pr-propose-served.png")});
+    await page.locator('#side-panel [data-close-panel]').click();
+
+    assert(calls.every(c => [
+      "/api/agent-writes", "/api/agent-audit", "/api/product-requests",
+      "/api/incidents", "/api/semantic-search", "/api/prs/propose",
+    ].some(prefix => c.path.startsWith(prefix))), "The page never calls /api/agents.");
   } finally {
     await page.unroute(indexPattern);
     await page.unroute(apiPattern);
