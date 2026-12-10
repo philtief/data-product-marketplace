@@ -32,13 +32,23 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
   const calls = [];
   let malformedWrites = false;
   const indexPattern = `${origin}/index.html*`;
-  const apiPattern = new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/api/agent(?:s|-writes)(?:[/?].*)?$`);
+  const apiPattern = new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/api/agent(?:s|-writes|-audit)(?:[/?].*)?$`);
+  const auditRows = [
+    {id: "0001-a", time: "2026-12-10T10:00:00+00:00", caller: person, caller_label: label, source_client: "Cursor", action_type: "mcp_tool", tool: "search_columns", product_id: null, port_id: null, argument_hash: "a".repeat(64), outcome: "ok", result_count: 4, duration_ms: 11.2, write_id: null},
+    {id: "0002-b", time: "2026-12-10T10:01:00+00:00", caller: person, caller_label: label, source_client: "web-app", action_type: "write_decision", tool: "approve_write", product_id: product, port_id: port, argument_hash: "b".repeat(64), outcome: "ok", result_count: 1, duration_ms: 4.5, write_id: "feedback-approved"},
+    {id: "0003-c", time: "2026-12-10T10:02:00+00:00", caller: person, caller_label: label, source_client: "Claude Code", action_type: "mcp_tool", tool: "root_cause_analysis", product_id: "claims_reserving_inputs", port_id: null, argument_hash: "c".repeat(64), outcome: "denied", result_count: 0, duration_ms: 2.1, write_id: null},
+  ];
   await page.route(indexPattern, route => route.fulfill({status: 200, contentType: "text/html", body: fs.readFileSync(path.join(root, "prototype/index.html"), "utf8").replace("</head>", '<meta name="marketplace-app" content="true"></head>')}));
   await page.route(apiPattern, async route => {
-    const request = route.request(), pathname = new URL(request.url()).pathname;
+    const request = route.request(), parsedUrl = new URL(request.url()), pathname = parsedUrl.pathname;
     calls.push({path: pathname, method: request.method(), body: request.postDataJSON()});
     let result;
-    if (request.method() === "GET") result = {writes: malformedWrites ? null : writes.filter(w => w.status !== "hidden")};
+    if (pathname === "/api/agent-audit") {
+      const actionF = parsedUrl.searchParams.get("action_type") || "";
+      const outcomeF = parsedUrl.searchParams.get("outcome") || "";
+      const entries = auditRows.filter(r => (!actionF || r.action_type === actionF) && (!outcomeF || r.outcome === outcomeF));
+      result = {entries, store: "lakebase", scope: "mine", next_cursor: null};
+    } else if (request.method() === "GET") result = {writes: malformedWrites ? null : writes.filter(w => w.status !== "hidden")};
     else {
       const [, , , id, action] = pathname.split("/");
       result = writes.find(w => w.id === id);
@@ -128,7 +138,27 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
     malformedWrites = false;
     await page.getByRole("button", {name: "Try again", exact: true}).click();
     await page.getByText("No agent writes are waiting for your approval.").waitFor();
-    assert(calls.every(c => c.path.startsWith("/api/agent-writes")), "The page never calls /api/agents.");
+
+    // Governance: durable audit log view, filtering, and CSV/JSON export links.
+    await visit("governance");
+    await page.waitForFunction(() => document.querySelectorAll("[data-audit-row]").length === 3);
+    assert((await page.locator("#governance-audit").innerText()).includes("lakebase"));
+    await page.locator("#audit-filter-outcome").selectOption("denied");
+    await page.waitForFunction(() => document.querySelectorAll("[data-audit-row]").length === 1);
+    const csvHref = await page.locator('[data-audit-export="csv"]').getAttribute("href");
+    const jsonHref = await page.locator('[data-audit-export="json"]').getAttribute("href");
+    assert(csvHref.includes("outcome=denied") && csvHref.includes("format=csv"));
+    assert(jsonHref.includes("outcome=denied") && jsonHref.includes("format=json"));
+    await page.locator("#audit-filter-outcome").selectOption("");
+    await page.waitForFunction(() => document.querySelectorAll("[data-audit-row]").length === 3);
+    await page.locator("#governance-audit").scrollIntoViewIfNeeded();
+    await noOverflow("Governance audit log desktop");
+    await page.screenshot({path: path.join(artifactDir, "governance-audit.png")});
+    await page.setViewportSize({width: 390, height: 844});
+    await noOverflow("Governance audit log phone");
+    await page.setViewportSize({width: 1440, height: 900});
+
+    assert(calls.every(c => c.path.startsWith("/api/agent-writes") || c.path.startsWith("/api/agent-audit")), "The page never calls /api/agents.");
   } finally {
     await page.unroute(indexPattern);
     await page.unroute(apiPattern);

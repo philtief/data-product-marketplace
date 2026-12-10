@@ -518,6 +518,14 @@ tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-pan
 .term-bindings-detail td { background: var(--paper); padding: 10px 12px; }
 .term-binding-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: var(--small); }
 .term-binding-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.audit-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.audit-head h2 { margin: 0 0 4px; }
+.audit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.audit-export-link { display: inline-flex; align-items: center; min-height: 32px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--panel); color: var(--petrol); font-size: var(--small); font-weight: 500; text-decoration: none; }
+.audit-export-link:hover { background: var(--hover-wash); border-color: var(--petrol); }
+.audit-filters { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 12px; font-size: var(--small); color: var(--secondary); }
+.audit-filters label { display: inline-flex; align-items: center; gap: 6px; }
+.audit-filters select { min-height: 32px; padding: 4px 8px; font-size: var(--small); color: var(--ink); }
 .term-link { border-radius: var(--radius-small); display: inline-block; font-size: var(--small); text-decoration: underline; border: 1px solid var(--rule); padding: 4px 4px; margin: 4px 4px 4px 0; white-space: nowrap; }
 .quality-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
 .rule-row { border-bottom: 1px solid var(--rule); padding: 8px 0; display: flex; gap: 8px; font-size: var(--meta); }

@@ -538,6 +538,7 @@
   // Agent state comes only from the signed-in app API, never localStorage or the sample persona.
   const agentUi = {available: /^https?:$/.test(location.protocol) && !!document.querySelector('meta[name="marketplace-app"][content="true"]'),
     loading: false, loaded: false, busy: false, error: "", writes: []};
+  const auditUi = {loading: false, loaded: false, error: "", entries: [], store: "", scope: "mine", action: "", outcome: ""};
   let directoryTimer, toastTimer, draftTimer, lastPanelTrigger, graphObserver, lastProduct;
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const icon = (name, small = false) => `<svg class="icon${small ? " icon-small" : ""}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -2058,6 +2059,7 @@
     <div class="registry-lower"><section><h2>Scores by BU</h2><table><thead><tr>${sortHead("name", "BU")}${sortHead("maturity", "Maturity score / 100")}${sortHead("dq", "Quality index / 100")}${sortHead("count", "Global products")}</tr></thead><tbody>${rows.map(bu => `<tr><th scope="row">${bu.name}</th><td class="number">${bu.maturity}</td><td class="number">${bu.dq}</td><td class="number">${bu.count}</td></tr>`).join("")}</tbody></table><p class="panel-note">Mean score across global products · registry snapshot, 10:42.</p></section><section><h2>Platform budget</h2>${budgets()}${regionNote(true)}</section></div>
     <section class="section" id="governance-coverage"><h2>Coverage and demand<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><p class="panel-note">${state.viewRole === "gdo" ? "" : "Details for your BUs: BU A and BU C. Group totals are counts only."} The Data Office sees every BU.</p><div class="registry-lower"><section><h3>Working catalogs vs products by BU</h3><div class="table-scroll"><table><thead><tr><th>BU</th><th class="number">Working</th><th class="number">In products</th><th class="number">Coverage</th></tr></thead><tbody>${coverageRows}</tbody><tfoot><tr><th scope="row">Group total</th><td class="number">${fmt(groupWorking)}</td><td class="number">${fmt(groupProducts)}</td><td class="number">${Math.round(groupProducts / (groupWorking + groupProducts) * 100)}%</td></tr></tfoot></table></div></section><div class="demand-stack"><section><h3>Business terms without a product (${cov.uncovered_terms.total})</h3><div class="table-scroll"><table><thead><tr><th>Term</th><th>Domain</th></tr></thead><tbody>${cov.uncovered_terms.top.map(item => `<tr><td>${esc(item.term)}<br><small><code>${esc(item.code)}</code></small></td><td>${hallChip(item.domain)} ${esc(domains[item.domain].name.replace(/ Management$/, ""))}</td></tr>`).join("")}</tbody></table></div></section><section><h3>Searches with no result (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Query</th><th class="number">Searches</th></tr></thead><tbody>${cov.zero_result_searches.map(item => `<tr><td>${esc(item.query)}</td><td class="number">${fmt(item.count)}</td></tr>`).join("")}</tbody></table></div></section></div></div><section class="platforms-block" id="governance-term-bindings"><div class="term-lookup-head"><h3>Business term bindings (reverse lookup)</h3><div class="term-lookup-controls"><label class="sr-only" for="term-lookup-input">Filter business terms</label><input type="search" id="term-lookup-input" placeholder="Filter by term ID or name" value="${esc(state.termLookupQuery)}" autocomplete="off"><span class="quiet" id="term-lookup-count">${fmt(matchedTermCount)} of ${fmt(visibleTerms.length)} bound terms</span></div></div><div class="table-scroll"><table><thead><tr><th>Business term</th><th class="number">Products</th><th class="number">Columns</th><th>Bindings</th></tr></thead><tbody id="governance-term-bindings-body">${termBindingsRows}</tbody></table></div><p class="panel-note">Indexed from ODCS column <code>authoritativeDefinitions</code> across products visible to you. Select a binding to open and highlight that column in its contract.</p></section><section class="platforms-block" id="governance-repositories"><h3>Repositories</h3><div class="table-scroll"><table class="repository-table"><thead><tr><th>Repository</th><th>BU</th><th class="number">Products</th><th>Head commit</th><th>Last sync</th><th>How it arrived</th></tr></thead><tbody>${repositoryRows}</tbody></table></div><p class="panel-note">Release jobs push merged specs, contracts and CI results. Nightly reconciliation pulls missed changes from Git.</p></section><section class="platforms-block" id="governance-platforms"><h3>Platforms</h3><div class="table-scroll"><table><thead><tr><th>Platform</th><th class="number">Products</th><th class="number">Ports</th><th class="number">Contracts with a server</th><th class="number">Tested in last 7 days</th><th class="number">Failing tests</th></tr></thead><tbody>${platformRows}</tbody><tfoot><tr><th scope="row">Total</th><td class="number">${fmt(platformTotals.products)}</td><td class="number">${fmt(platformTotals.ports)}</td><td class="number">${fmt(platformTotals.withServer)}</td><td class="number">${fmt(platformTotals.tested7d)}</td><td class="number${platformTotals.failing ? " critical" : ""}">${fmt(platformTotals.failing)}</td></tr></tfoot></table></div><p class="panel-note">Group-wide counts across registered output ports. Tested in last 7 days counts ports checked since 2026-11-23 (snapshot 2026-11-30).</p></section><section class="unmanaged-block"><h3>Top unmanaged tables by reads (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Table</th><th>BU</th><th>Hall</th><th class="number">Reads · 30d</th></tr></thead><tbody>${unmanaged.map(item => `<tr><td><code>${identifier(item.table)}</code></td><td>${bus[item.bu].name}</td><td>${hallChip(item.domain)}</td><td class="number">${fmt(item.reads_30d)}</td></tr>`).join("")}</tbody></table></div><p class="panel-note">Read counts only from system tables; no person is shown. Group total: ${cov.unmanaged_tables.length} top unmanaged tables · ${fmt(cov.unmanaged_tables.reduce((sum, item) => sum + item.reads_30d, 0))} reads in 30 days.</p></section></section>
     <section class="section" id="governance-analyses"><h2>Analyses<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><div class="table-scroll"><table><thead><tr><th>Analysis</th><th>Scope</th><th>Last run</th><th class="number">${state.viewRole === "gdo" ? "Visible findings" : "Your BUs"}</th><th class="number">Group total</th><th>Details</th></tr></thead><tbody>${analysisRows}</tbody></table></div><p class="panel-note">Run as Lakeflow Jobs or Genie over <code>group_registry</code> and system tables.</p></section>
+    <section class="section" id="governance-audit">${renderGovernanceAudit()}</section>
     <section class="dashboard-embed" aria-label="AI/BI dashboard placeholder"><h2>AI/BI dashboard: group registry</h2><p class="quiet">Embedded from Databricks in the app</p><div class="dashboard-schematic" aria-hidden="true"><div class="schematic-bars">${[35, 59, 45, 80, 68, 91, 73].map(height => `<span style="height:${height}%"></span>`).join("")}</div><div class="schematic-table"><span></span><span></span><span></span><span></span></div></div><p class="panel-note">Placeholder schematic. This offline prototype does not load an embedded dashboard.</p></section>`;
   }
 
@@ -2263,6 +2265,50 @@
       const content = document.querySelector("#product-content");
       if (content) content.innerHTML = productTab(byId[id]);
     }
+  }
+
+  function auditQueryString(extra = {}) {
+    const params = new URLSearchParams();
+    if (auditUi.action) params.set("action_type", auditUi.action);
+    if (auditUi.outcome) params.set("outcome", auditUi.outcome);
+    for (const [key, value] of Object.entries(extra)) if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+    const q = params.toString();
+    return q ? `?${q}` : "";
+  }
+
+  function renderGovernanceAudit() {
+    const heading = `<div class="audit-head"><div><h2 id="governance-audit-title">Agent and app audit log</h2><p class="panel-note">Append-only audit trail of MCP tool calls, write decisions and state deletions. Arguments are SHA-256 hashed only.</p></div>${agentUi.available && auditUi.loaded ? `<div class="audit-actions"><a class="audit-export-link" href="/api/agent-audit${auditQueryString({format: "csv"})}" download="agent-audit.csv" data-audit-export="csv">Export CSV</a><a class="audit-export-link" href="/api/agent-audit${auditQueryString({format: "json", download: 1})}" download="agent-audit.json" data-audit-export="json">Export JSON</a></div>` : ""}</div>`;
+    if (!agentUi.available) {
+      return `${heading}<p class="panel-note" data-audit-offline>Durable agent and app audit log filtering and JSON/CSV export are available when served by the app (<code>/api/agent-audit</code>).</p>`;
+    }
+    const filters = `<div class="audit-filters"><label>Action <select id="audit-filter-action" aria-label="Filter audit by action"><option value="">All actions</option><option value="mcp_tool" ${auditUi.action === "mcp_tool" ? "selected" : ""}>MCP tool</option><option value="write_decision" ${auditUi.action === "write_decision" ? "selected" : ""}>Write decision</option><option value="state_delete" ${auditUi.action === "state_delete" ? "selected" : ""}>State delete</option></select></label><label>Outcome <select id="audit-filter-outcome" aria-label="Filter audit by outcome"><option value="">All outcomes</option><option value="ok" ${auditUi.outcome === "ok" ? "selected" : ""}>ok</option><option value="denied" ${auditUi.outcome === "denied" ? "selected" : ""}>denied</option><option value="rate_limited" ${auditUi.outcome === "rate_limited" ? "selected" : ""}>rate_limited</option><option value="error" ${auditUi.outcome === "error" ? "selected" : ""}>error</option></select></label><button type="button" data-audit-refresh>Refresh</button>${auditUi.store ? `<span class="quiet">Store: <code>${esc(auditUi.store)}</code> · Scope: <strong>${esc(auditUi.scope)}</strong></span>` : ""}</div>`;
+    if (auditUi.loading || !auditUi.loaded) {
+      return `${heading}${filters}${auditUi.error
+        ? `<p class="agent-api-note" role="alert">${esc(auditUi.error)} <button type="button" data-audit-refresh>Try again</button></p>`
+        : `<p class="panel-note" data-audit-loading>Loading audit log…</p>`}`;
+    }
+    const rows = [...auditUi.entries].reverse();
+    if (!rows.length) return `${heading}${filters}<p class="panel-note">No audit records match the current filters.</p>`;
+    return `${heading}${filters}<div class="table-scroll"><table class="audit-table"><thead><tr><th>Time (UTC)</th><th>Client</th><th>Action</th><th>Tool</th><th>Product</th><th>Outcome</th><th class="number">Count</th><th class="number">ms</th></tr></thead><tbody>${rows.slice(0, 50).map(e => `<tr data-audit-row="${esc(e.id || "")}"><td><time>${esc((e.time || "").replace("T", " ").slice(0, 19))}</time></td><td>${esc(e.source_client || "")}</td><td><code>${esc(e.action_type || "mcp_tool")}</code></td><td><code>${esc(e.tool || "")}</code></td><td>${e.product_id ? `<code>${esc(e.product_id)}</code>` : `<span class="quiet">-</span>`}</td><td><span class="${e.outcome === "ok" ? "success" : "critical"}">${esc(e.outcome || "")}</span></td><td class="number">${fmt(e.result_count || 0)}</td><td class="number">${esc(e.duration_ms ?? 0)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
+  function refreshAuditSurface() {
+    const section = document.querySelector("#governance-audit");
+    if (section) section.innerHTML = renderGovernanceAudit();
+  }
+
+  async function loadAuditData() {
+    if (!agentUi.available || auditUi.loading) return false;
+    auditUi.loading = true; auditUi.loaded = false; auditUi.error = ""; auditUi.entries = [];
+    refreshAuditSurface();
+    try {
+      const result = await agentRequest(`agent-audit${auditQueryString({limit: 100})}`);
+      if (!Array.isArray(result.entries)) throw Error("The app returned an incomplete audit response.");
+      auditUi.entries = result.entries; auditUi.store = result.store || ""; auditUi.scope = result.scope || "mine"; auditUi.loaded = true;
+    } catch (error) {
+      auditUi.error = `Audit log could not be loaded. ${error.name === "AbortError" ? "The request timed out." : error.message}`;
+    } finally { auditUi.loading = false; refreshAuditSurface(); }
+    return auditUi.loaded;
   }
 
   async function loadAgentData() {
@@ -3465,6 +3511,7 @@
     document.title = `${name === "product" ? byId[id]?.name || "Product" : {mine: "My products", kpis: "Marketplace KPIs", find: "Find", group: "Group view", bu: "My BU", graph: "Product graph", governance: "Governance", guide: "Guide", about: "About", tasks: "My tasks", requests: "My requests"}[name]} · Data Marketplace`;
     routes[name](id);
     if (["tasks", "product"].includes(name)) loadAgentData();
+    if (name === "governance") loadAuditData();
     if (name === "product" && state.tab === "Ports and contracts" && state.highlightedColumn && state.highlightedColumn.productId === id) {
       const targetRow = document.querySelector(`[data-contract-port="${CSS.escape(state.highlightedColumn.portId)}"] [data-contract-column="${CSS.escape(state.highlightedColumn.column)}"]`);
       if (targetRow) {
@@ -3523,6 +3570,7 @@
       return;
     }
     if (target.hasAttribute("data-agent-retry")) { loadAgentData(); return; }
+    if (target.hasAttribute("data-audit-refresh")) { loadAuditData(); return; }
     if (target.hasAttribute("data-agent-decision")) {
       const action = target.dataset.agentDecision, note = target.closest("[data-agent-approval]")?.querySelector('[name="decision_note"]')?.value;
       performAgentAction(target, `agent-writes/${encodeURIComponent(target.dataset.writeId)}/${action}`, note ? {note} : {},
@@ -3878,6 +3926,8 @@
     if (target.id === "contribution-product") { state.panel.domainProduct = target.value; state.panel.checked = false; renderPanel(); queueDraftSave(); }
     if (target.id === "change-port") { state.panel.port = target.value; const p = byId[state.panel.product]; state.panel.draft = JSON.parse(JSON.stringify(data.contracts[p.outputPorts.find(port => port.id === target.value).contractId].doc)); state.panel.rawYaml = null; state.panel.excelImported = ""; state.panel.importSource = ""; state.panel.importCommand = ""; state.panel.checked = false; renderPanel(); queueDraftSave(); }
     if (target.id === "blast-select") { state.graphBlast = target.value; rerenderGraph(); document.querySelector("#blast-select")?.focus(); }
+    if (target.id === "audit-filter-action") { auditUi.action = target.value; loadAuditData(); return; }
+    if (target.id === "audit-filter-outcome") { auditUi.outcome = target.value; loadAuditData(); return; }
     if (target.id === "tower-hide-empty") { state.towerHideEmpty = target.checked; updateTowerFilters(); return; }
     if (target.hasAttribute("data-edit-classification")) { state.panel.checked = false; const button = panel.querySelector('[data-action="open-pr"]'); if (button) button.disabled = true; queueDraftSave(); }
   });

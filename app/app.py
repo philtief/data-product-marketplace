@@ -24,7 +24,10 @@ The prototype's catalogue data is invented.
 """
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -42,7 +45,7 @@ from typing import Annotated, Any, Protocol
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from mcp.server.mcpserver import Context, MCPServer
@@ -769,6 +772,258 @@ def make_agent_store() -> AgentStore:
     return LakebaseAgentStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryAgentStore()
 
 
+DEFAULT_AUDIT_LIMIT = 500
+MAX_AUDIT_LIMIT = 10_000
+AUDIT_ACTIONS = frozenset({"mcp_tool", "write_decision", "state_delete"})
+AUDIT_OUTCOMES = frozenset({"ok", "denied", "rate_limited", "error"})
+AUDIT_CSV_COLUMNS = (
+    "id", "time", "caller", "caller_label", "source_client", "action_type", "tool",
+    "product_id", "port_id", "argument_hash", "outcome", "result_count", "duration_ms", "write_id",
+)
+_AUDIT_ID_RE = re.compile(r"^[\w.:/-]{1,120}$")
+
+
+def _make_audit_id() -> str:
+    return f"{time.time_ns():020d}-{uuid4().hex[:12]}"
+
+
+def _safe_audit_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if _AUDIT_ID_RE.fullmatch(cleaned) else None
+
+
+def _parse_iso_utc(raw: str, field_name: str) -> datetime:
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as error:
+        raise HTTPException(400, f"Invalid {field_name} timestamp") from error
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _encode_cursor(ts_iso: str, entry_id: str) -> str:
+    raw = json.dumps({"t": ts_iso, "i": entry_id}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        obj = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(obj, dict) or not isinstance(obj.get("t"), str) or not isinstance(obj.get("i"), str):
+            raise ValueError("cursor fields")
+        return _parse_iso_utc(obj["t"], "cursor"), obj["i"]
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(400, "Invalid cursor") from error
+
+
+def _csv_safe(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    return "'" + text if text and text[0] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+class AuditStore(Protocol):
+    kind: str
+
+    def append(self, entry: dict) -> dict: ...
+    def query(
+        self,
+        *,
+        caller: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        tool: str | None = None,
+        action_type: str | None = None,
+        product_id: str | None = None,
+        outcome: str | None = None,
+        limit: int = DEFAULT_AUDIT_LIMIT,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[dict], str | None]: ...
+
+
+class MemoryAuditStore:
+    kind = "memory"
+
+    def __init__(self, maxlen: int = MAX_AUDIT_LIMIT) -> None:
+        self._entries: deque[tuple[datetime, dict]] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+
+    def append(self, entry: dict) -> dict:
+        stored = deepcopy(entry)
+        ts = _parse_iso_utc(stored["time"], "time")
+        with self._lock:
+            self._entries.append((ts, stored))
+        return stored
+
+    def query(
+        self,
+        *,
+        caller: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        tool: str | None = None,
+        action_type: str | None = None,
+        product_id: str | None = None,
+        outcome: str | None = None,
+        limit: int = DEFAULT_AUDIT_LIMIT,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[dict], str | None]:
+        with self._lock:
+            snapshot = list(self._entries)
+        matched = []
+        for ts, row in snapshot:
+            if caller is not None and row["caller"] != caller:
+                continue
+            if since is not None and ts < since:
+                continue
+            if until is not None and ts > until:
+                continue
+            if tool is not None and row["tool"] != tool:
+                continue
+            if action_type is not None and row["action_type"] != action_type:
+                continue
+            if product_id is not None and row.get("product_id") != product_id:
+                continue
+            if outcome is not None and row["outcome"] != outcome:
+                continue
+            if cursor is not None and (ts, row["id"]) >= cursor:
+                continue
+            matched.append((ts, row["id"], row))
+        matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        has_more = len(matched) > limit
+        page = matched[:limit]
+        next_cursor = _encode_cursor(page[-1][2]["time"], page[-1][2]["id"]) if has_more and page else None
+        page.reverse()
+        return [deepcopy(item[2]) for item in page], next_cursor
+
+
+_AUDIT_SCHEMA = (
+    "CREATE SCHEMA IF NOT EXISTS marketplace",
+    """CREATE TABLE IF NOT EXISTS marketplace.agent_audit (
+        id TEXT PRIMARY KEY,
+        ts_utc TIMESTAMPTZ NOT NULL,
+        caller_id TEXT NOT NULL,
+        caller_label TEXT NOT NULL DEFAULT '',
+        source_client TEXT NOT NULL DEFAULT '',
+        action_type TEXT NOT NULL DEFAULT 'mcp_tool',
+        tool_name TEXT NOT NULL,
+        product_id TEXT,
+        port_id TEXT,
+        args_sha256 TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        result_count INTEGER NOT NULL DEFAULT 0,
+        duration_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+        write_id TEXT)""",
+    "CREATE INDEX IF NOT EXISTS idx_agent_audit_caller_ts ON marketplace.agent_audit (caller_id, ts_utc DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_agent_audit_ts ON marketplace.agent_audit (ts_utc DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_agent_audit_product_ts ON marketplace.agent_audit (product_id, ts_utc DESC) WHERE product_id IS NOT NULL",
+)
+
+
+class LakebaseAuditStore(LakebaseStore):
+    """Append-only durable audit table in Lakebase Postgres (`marketplace.agent_audit`)."""
+
+    _schema = _AUDIT_SCHEMA
+
+    def append(self, entry: dict) -> dict:
+        stored = deepcopy(entry)
+        ts = _parse_iso_utc(stored["time"], "time")
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO marketplace.agent_audit (
+                       id, ts_utc, caller_id, caller_label, source_client, action_type,
+                       tool_name, product_id, port_id, args_sha256, outcome,
+                       result_count, duration_ms, write_id
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (
+                    stored["id"], ts, stored["caller"], stored.get("caller_label", ""),
+                    stored.get("source_client", ""), stored.get("action_type", "mcp_tool"),
+                    stored["tool"], stored.get("product_id"), stored.get("port_id"),
+                    stored["argument_hash"], stored["outcome"], int(stored.get("result_count", 0)),
+                    float(stored.get("duration_ms", 0.0)), stored.get("write_id"),
+                ),
+            )
+            connection.commit()
+        return stored
+
+    def query(
+        self,
+        *,
+        caller: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        tool: str | None = None,
+        action_type: str | None = None,
+        product_id: str | None = None,
+        outcome: str | None = None,
+        limit: int = DEFAULT_AUDIT_LIMIT,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[dict], str | None]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if caller is not None:
+            clauses.append("caller_id = %s")
+            params.append(caller)
+        if since is not None:
+            clauses.append("ts_utc >= %s")
+            params.append(since)
+        if until is not None:
+            clauses.append("ts_utc <= %s")
+            params.append(until)
+        if tool is not None:
+            clauses.append("tool_name = %s")
+            params.append(tool)
+        if action_type is not None:
+            clauses.append("action_type = %s")
+            params.append(action_type)
+        if product_id is not None:
+            clauses.append("product_id = %s")
+            params.append(product_id)
+        if outcome is not None:
+            clauses.append("outcome = %s")
+            params.append(outcome)
+        if cursor is not None:
+            clauses.append("(ts_utc, id) < (%s, %s)")
+            params.extend([cursor[0], cursor[1]])
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (
+            "SELECT id, ts_utc, caller_id, caller_label, source_client, action_type, "
+            "tool_name, product_id, port_id, args_sha256, outcome, result_count, duration_ms, write_id "
+            f"FROM marketplace.agent_audit{where} ORDER BY ts_utc DESC, id DESC LIMIT %s"
+        )
+        params.append(limit + 1)
+        with self._connection() as connection, connection.cursor() as db_cursor:
+            db_cursor.execute(sql, tuple(params))
+            raw_rows = db_cursor.fetchall()
+        has_more = len(raw_rows) > limit
+        page = []
+        for row in raw_rows[:limit]:
+            ts_val = row[1]
+            ts_iso = ts_val.astimezone(UTC).isoformat() if isinstance(ts_val, datetime) else str(ts_val)
+            page.append({
+                "id": row[0], "time": ts_iso, "caller": row[2], "caller_label": row[3],
+                "source_client": row[4], "action_type": row[5], "tool": row[6],
+                "product_id": row[7], "port_id": row[8], "argument_hash": row[9],
+                "outcome": row[10], "result_count": row[11], "duration_ms": row[12], "write_id": row[13],
+            })
+        next_cursor = _encode_cursor(page[-1]["time"], page[-1]["id"]) if has_more and page else None
+        page.reverse()
+        return page, next_cursor
+
+
+def make_audit_store() -> AuditStore:
+    endpoint = os.getenv("MKT_POSTGRES_ENDPOINT")
+    return LakebaseAuditStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryAuditStore()
+
+
 class AgentRateLimiter:
     """Per-caller calls per minute and per-caller writes per day."""
 
@@ -867,11 +1122,12 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
 
     class AuditedMCP(MCPServer):
         async def call_tool(self, name: str, arguments: dict[str, Any], context: Context):
-            started, caller, count = time.perf_counter(), "unidentified", 0
+            started, caller, caller_label, count = time.perf_counter(), "unidentified", "", 0
             metadata = {"write_id": None, "outcome": "error"}
             audit_token = call_audit.set(metadata)
             try:
                 caller = user_of(context.request_context.request)
+                caller_label = user_label_of(context.request_context.request)
                 try:
                     limiter.check_caller(caller)
                 except ToolError:
@@ -890,13 +1146,27 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
                 metadata["outcome"] = "denied" if error.status_code < 500 else "error"
                 raise ToolError(str(error.detail)) from error
             finally:
-                record_call({
-                    "time": datetime.now(UTC).isoformat(), "caller": caller, "tool": name,
+                args_dict = arguments if isinstance(arguments, dict) else {}
+                client_info = getattr(getattr(context.session, "client_params", None), "client_info", None)
+                raw_client = args_dict.get("client_name") if isinstance(args_dict.get("client_name"), str) else ""
+                source_client = (raw_client.strip() or (getattr(client_info, "name", None) or "").strip() or "MCP client")[:120]
+                entry = {
+                    "id": _make_audit_id(),
+                    "time": datetime.now(UTC).isoformat(),
+                    "caller": caller,
+                    "caller_label": caller_label,
+                    "source_client": source_client,
+                    "action_type": "mcp_tool",
+                    "tool": name,
+                    "product_id": _safe_audit_id(args_dict.get("product_id")),
+                    "port_id": _safe_audit_id(args_dict.get("port_id")),
                     "argument_hash": hashlib.sha256(json.dumps(arguments, ensure_ascii=False, sort_keys=True,
                         separators=(",", ":")).encode()).hexdigest(),
-                    "result_count": count, "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    "result_count": count,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
                     **metadata,
-                })
+                }
+                await run_in_threadpool(record_call, entry)
                 call_audit.reset(audit_token)
 
     # Apps terminates OAuth and supplies the trusted identity/token headers.
@@ -1551,9 +1821,11 @@ def create_app(
     store: Store | None = None,
     user_client: Callable[[str], Any] | None = None,
     agent_store: AgentStore | None = None,
+    audit_store: AuditStore | None = None,
 ) -> FastAPI:
     resolved_store = store or make_store()
     resolved_agent_store = agent_store if agent_store is not None else make_agent_store()
+    resolved_audit_store = audit_store if audit_store is not None else make_audit_store()
     make_user_client = user_client or _make_user_client
 
     @asynccontextmanager
@@ -1562,7 +1834,7 @@ def create_app(
             try:
                 yield
             finally:
-                for backing in (_app.state.store, _app.state.agent_store):
+                for backing in (_app.state.store, _app.state.agent_store, _app.state.audit_store):
                     close = getattr(backing, "close", None)
                     if callable(close):
                         close()
@@ -1570,6 +1842,7 @@ def create_app(
     app = FastAPI(title="Data Marketplace prototype", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.store = resolved_store
     app.state.agent_store = resolved_agent_store
+    app.state.audit_store = resolved_audit_store
     registry_mode = os.getenv("MKT_DATA_SOURCE") == "registry"
     registry_schema = os.getenv("MKT_REGISTRY_SCHEMA", "")
     warehouse = os.getenv("DATABRICKS_WAREHOUSE_ID", "")
@@ -1660,13 +1933,50 @@ def create_app(
                 return label
         return user_of(request)
 
-    audit_entries: deque[dict] = deque(maxlen=500)
     audit_lock = threading.Lock()
 
     def record_call(entry: dict) -> None:
+        stored = {
+            "id": entry.get("id") or _make_audit_id(),
+            "time": entry.get("time") or datetime.now(UTC).isoformat(),
+            "caller": entry["caller"],
+            "caller_label": entry.get("caller_label", ""),
+            "source_client": entry.get("source_client", ""),
+            "action_type": entry.get("action_type", "mcp_tool"),
+            "tool": entry["tool"],
+            "product_id": entry.get("product_id"),
+            "port_id": entry.get("port_id"),
+            "argument_hash": entry["argument_hash"],
+            "result_count": int(entry.get("result_count", 0)),
+            "duration_ms": float(entry.get("duration_ms", 0.0)),
+            "write_id": entry.get("write_id"),
+            "outcome": entry["outcome"],
+        }
+        try:
+            resolved_audit_store.append(stored)
+        except Exception:  # noqa: BLE001 -- audit DB outage must not silently drop stdout trail
+            pass
         with audit_lock:
-            audit_entries.append(entry)
-            print(json.dumps(entry, ensure_ascii=False, separators=(",", ":")), flush=True)
+            print(json.dumps(stored, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+    def record_app_action(request: Request, caller: str, action_type: str, tool: str, args_payload: dict[str, Any],
+                          outcome: str, started: float, *, product_id: str | None = None,
+                          port_id: str | None = None, write_id: str | None = None, result_count: int = 1) -> None:
+        record_call({
+            "caller": caller,
+            "caller_label": user_label_of(request),
+            "source_client": "web-app",
+            "action_type": action_type,
+            "tool": tool,
+            "product_id": _safe_audit_id(product_id),
+            "port_id": _safe_audit_id(port_id),
+            "argument_hash": hashlib.sha256(json.dumps(args_payload, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":")).encode()).hexdigest(),
+            "result_count": result_count,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            "write_id": write_id,
+            "outcome": outcome,
+        })
 
     agent_server = _make_agent_server(catalogue_data, user_of, user_label_of, record_call, resolved_agent_store)
     app.router.routes.extend(agent_server.streamable_http_app(
@@ -1710,6 +2020,13 @@ def create_app(
                 except Exception:  # noqa: BLE001 -- unavailable membership must fail closed
                     request.state.caller_groups = set()
         return request.state.caller_groups
+
+    def is_data_office(request: Request) -> bool:
+        configured = {g.strip() for g in os.getenv("MKT_DATA_OFFICE_GROUPS", "data_office").split(",") if g.strip()}
+        if not configured:
+            return False
+        groups = caller_groups(request)
+        return bool(groups and (groups & configured))
 
     def visible_product(current: dict, product_id: str, port_id: str | None = None) -> dict | None:
         product = next((p for p in current["products"] if p["spec"]["id"] == product_id), None)
@@ -1760,14 +2077,29 @@ def create_app(
         return write
 
     def decide_write(write_id: str, request: Request, status: str, body: AgentDecisionInput | None) -> dict:
-        caller, write = user_of(request), write_of(write_id)
-        if write["on_behalf_of"] != caller:
-            raise HTTPException(403, "Only the named person may decide this write")
-        if write["status"] != "pending":
-            raise HTTPException(409, "Write is no longer pending")
-        if status == "approved" and visible_product(catalogue_data(request), write["product_id"], write["port_id"]) is None:
-            raise HTTPException(409, "Product or output port is no longer visible")
-        return resolved_agent_store.decide_write(write_id, caller, status, body.note if body else None)
+        started = time.perf_counter()
+        caller = user_of(request)
+        tool = "approve_write" if status == "approved" else "reject_write"
+        args_meta = {"write_id": write_id, "status": status, "has_note": bool(body and body.note)}
+        write: dict | None = None
+        try:
+            write = write_of(write_id)
+            if write["on_behalf_of"] != caller:
+                raise HTTPException(403, "Only the named person may decide this write")
+            if write["status"] != "pending":
+                raise HTTPException(409, "Write is no longer pending")
+            if status == "approved" and visible_product(catalogue_data(request), write["product_id"], write["port_id"]) is None:
+                raise HTTPException(409, "Product or output port is no longer visible")
+            decided = resolved_agent_store.decide_write(write_id, caller, status, body.note if body else None)
+            record_app_action(request, caller, "write_decision", tool, args_meta, "ok", started,
+                              product_id=decided.get("product_id"), port_id=decided.get("port_id"), write_id=write_id)
+            return decided
+        except HTTPException as error:
+            record_app_action(request, caller, "write_decision", tool, args_meta,
+                              "denied" if error.status_code < 500 else "error", started,
+                              product_id=write.get("product_id") if write else None,
+                              port_id=write.get("port_id") if write else None, write_id=write_id, result_count=0)
+            raise
 
     @app.post("/api/agent-writes/{write_id}/approve")
     def approve_agent_write(write_id: str, request: Request, body: AgentDecisionInput | None = None) -> dict:
@@ -1779,9 +2111,23 @@ def create_app(
 
     @app.post("/api/agent-writes/{write_id}/hide")
     def hide_agent_write(write_id: str, request: Request) -> dict:
-        caller, write = user_of(request), write_of(write_id)
-        owner = False if caller == write["on_behalf_of"] else owns_product(catalogue_data(request), write["product_id"], request, caller)
-        return resolved_agent_store.decide_write(write_id, caller, "hidden", can_hide=owner)
+        started = time.perf_counter()
+        caller = user_of(request)
+        args_meta = {"write_id": write_id, "status": "hidden"}
+        write: dict | None = None
+        try:
+            write = write_of(write_id)
+            owner = False if caller == write["on_behalf_of"] else owns_product(catalogue_data(request), write["product_id"], request, caller)
+            decided = resolved_agent_store.decide_write(write_id, caller, "hidden", can_hide=owner)
+            record_app_action(request, caller, "write_decision", "hide_write", args_meta, "ok", started,
+                              product_id=decided.get("product_id"), port_id=decided.get("port_id"), write_id=write_id)
+            return decided
+        except HTTPException as error:
+            record_app_action(request, caller, "write_decision", "hide_write", args_meta,
+                              "denied" if error.status_code < 500 else "error", started,
+                              product_id=write.get("product_id") if write else None,
+                              port_id=write.get("port_id") if write else None, write_id=write_id, result_count=0)
+            raise
 
     @app.get("/api/context-pack/{product_id}/{port_id}")
     def context_pack(product_id: str, port_id: str, request: Request) -> JSONResponse:
@@ -1795,11 +2141,69 @@ def create_app(
         return JSONResponse(pack, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/agent-audit")
-    def agent_audit(request: Request) -> JSONResponse:
-        caller = user_of(request)
-        with audit_lock:
-            entries = [entry for entry in audit_entries if entry["caller"] == caller]
-        return JSONResponse({"entries": entries}, headers={"Cache-Control": "no-store"})
+    def agent_audit(
+        request: Request,
+        since: str | None = Query(default=None, alias="from"),
+        until: str | None = Query(default=None, alias="to"),
+        tool: str | None = None,
+        action_type: str | None = None,
+        product_id: str | None = None,
+        outcome: str | None = None,
+        scope: str = "mine",
+        caller: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        fmt: str = Query(default="json", alias="format"),
+        download: bool = False,
+    ) -> Response:
+        signed_in = user_of(request)
+        if fmt not in {"json", "csv"}:
+            raise HTTPException(400, "Format must be json or csv")
+        if scope not in {"mine", "all"}:
+            raise HTTPException(400, "Scope must be mine or all")
+        if action_type is not None and action_type not in AUDIT_ACTIONS:
+            raise HTTPException(400, "Unknown action_type")
+        if outcome is not None and outcome not in AUDIT_OUTCOMES:
+            raise HTTPException(400, "Unknown outcome")
+        want_other = scope == "all" or (caller is not None and caller != signed_in)
+        if want_other and not is_data_office(request):
+            raise HTTPException(403, "Data Office membership is required to view other callers' audit records")
+        effective_caller = caller if want_other else signed_in
+        effective_limit = limit if limit is not None else (MAX_AUDIT_LIMIT if fmt == "csv" else DEFAULT_AUDIT_LIMIT)
+        if effective_limit < 1 or effective_limit > MAX_AUDIT_LIMIT:
+            raise HTTPException(400, f"Limit must be between 1 and {MAX_AUDIT_LIMIT}")
+        since_dt = _parse_iso_utc(since, "from") if since else None
+        until_dt = _parse_iso_utc(until, "to") if until else None
+        if since_dt and until_dt and since_dt > until_dt:
+            raise HTTPException(400, "'from' must not be after 'to'")
+        cursor_pair = _decode_cursor(cursor) if cursor else None
+        try:
+            entries, next_cursor = resolved_audit_store.query(
+                caller=effective_caller, since=since_dt, until=until_dt, tool=tool,
+                action_type=action_type, product_id=product_id, outcome=outcome,
+                limit=effective_limit, cursor=cursor_pair,
+            )
+        except Exception as error:
+            raise HTTPException(503, "Audit store unavailable") from error
+        if fmt == "csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(AUDIT_CSV_COLUMNS)
+            for row in entries:
+                writer.writerow([_csv_safe(row.get(col)) for col in AUDIT_CSV_COLUMNS])
+            return Response(
+                buf.getvalue(),
+                media_type="text/csv; charset=utf-8",
+                headers={"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="agent-audit.csv"'},
+            )
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            headers["Content-Disposition"] = 'attachment; filename="agent-audit.json"'
+        return JSONResponse(
+            {"entries": entries, "store": resolved_audit_store.kind,
+             "scope": "all" if want_other else "mine", "next_cursor": next_cursor},
+            headers=headers,
+        )
 
     def check(key: str) -> None:
         if not key.startswith(KEY_PREFIX) or len(key) > MAX_KEY:
@@ -1866,7 +2270,12 @@ def create_app(
     @app.delete("/api/state")
     def delete_all_state(request: Request) -> dict:
         # The user's own deletion; the same call runs for users removed from the identity provider.
-        return {"ok": True, "deleted": app.state.store.delete_all(user_of(request))}
+        started = time.perf_counter()
+        caller = user_of(request)
+        deleted = app.state.store.delete_all(caller)
+        record_app_action(request, caller, "state_delete", "delete_state", {"scope": "all"},
+                          "ok", started, result_count=deleted)
+        return {"ok": True, "deleted": deleted}
 
     @app.delete("/api/state/{key}")
     def delete_state(key: str, request: Request) -> dict:

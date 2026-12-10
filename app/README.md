@@ -12,7 +12,7 @@ The FastAPI server serves the prototype from `static/` and persists per-user app
 | `POST` | `/api/agent-writes/{write_id}/approve` | Approves a pending write created on behalf of the caller (only `on_behalf_of` may decide). |
 | `POST` | `/api/agent-writes/{write_id}/reject` | Rejects a pending write created on behalf of the caller. |
 | `POST` | `/api/agent-writes/{write_id}/hide` | Hides an approved feedback item (permitted for the named caller or product owner). |
-| `GET` | `/api/agent-audit` | Returns `{"entries": [...]}` containing only the caller's MCP tool calls from the last 500 calls held by this process. |
+| `GET` | `/api/agent-audit` | Queries durable append-only audit logs (`marketplace.agent_audit` in Lakebase Postgres, or memory locally) for MCP tool calls, write decisions and state deletions. Supports `from`, `to`, `tool`, `action_type`, `product_id`, `outcome`, `limit` (1..10,000), `cursor`, `format=json\|csv`, `download=1`, plus `scope=all` / `caller` for authenticated Data Office members (`MKT_DATA_OFFICE_GROUPS`). |
 | `GET` | `/api/health` | Returns `{"status": "ok", "store": "<lakebase\|memory>"}`. Open for platform health checks. |
 | `GET` | `/api/me` | Returns `{"id", "display_name", "source"}` for the signed-in user. Calls Databricks `current_user.me()` on behalf of the user when `X-Forwarded-Access-Token` is present; falls back to header identity otherwise. |
 | `GET` | `/api/state` | Returns `{"store", "items"}` for the signed-in user. Returns `503` if the backing store fails so the browser can continue with local storage. |

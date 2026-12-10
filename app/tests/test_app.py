@@ -170,6 +170,9 @@ class FakeCursor:
         elif "RETURNING KEY" in upper:
             self.description = (("key",),)
             self._rows = self._fetch_map.get("delete_all", [("mkt.watch.a",)])
+        elif "FROM MARKETPLACE.AGENT_AUDIT" in upper:
+            self.description = (("id",),)
+            self._rows = self._fetch_map.get("agent_audit", [])
         else:
             self.description = None
             self._rows = []
@@ -1689,12 +1692,17 @@ def test_agent_audit_is_caller_scoped_hashes_arguments_and_records_errors(agent_
     mcp_call(agent_client, "get_product", {}, B)  # Validation failures are audited too.
     entries = agent_client.get("/api/agent-audit", headers={"x-forwarded-user": "stable-a"}).json()["entries"]
     assert len(entries) == 2
-    assert set(entries[0]) == {"time", "caller", "tool", "argument_hash", "result_count", "duration_ms",
-                               "write_id", "outcome"}
-    assert entries[0]["caller"] == "stable-a" and entries[0]["tool"] == "search_products"
+    assert set(entries[0]) == {
+        "id", "time", "caller", "caller_label", "source_client", "action_type",
+        "tool", "product_id", "port_id", "argument_hash", "result_count",
+        "duration_ms", "write_id", "outcome",
+    }
+    assert entries[0]["caller"] == "stable-a" and entries[0]["caller_label"] == "a@example.com"
+    assert entries[0]["action_type"] == "mcp_tool" and entries[0]["tool"] == "search_products"
     assert entries[0]["argument_hash"] == hashlib.sha256(json.dumps(arguments, sort_keys=True, ensure_ascii=False,
         separators=(",", ":")).encode()).hexdigest()
     assert entries[0]["result_count"] == 1 and entries[1]["result_count"] == 0
+    assert entries[1]["product_id"] == "unknown"
     assert all(e["duration_ms"] >= 0 and e["time"].endswith("+00:00") for e in entries)
     assert len(agent_client.get("/api/agent-audit", headers=B).json()["entries"]) == 1
     logged = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
@@ -1869,3 +1877,184 @@ def test_mcp_column_term_and_rca_respect_caller_visibility_in_registry_mode(regi
         dumped = json.dumps(rca_b)
         assert hidden_id not in dumped
         assert "Published from the registry" not in dumped
+
+
+def test_audit_persists_across_app_restart_with_shared_store(monkeypatch, public_tree):
+    monkeypatch.delenv("MKT_DATA_SOURCE", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_PORT", raising=False)
+    monkeypatch.setattr(server, "STATIC", public_tree / "prototype")
+    shared_audit = server.MemoryAuditStore()
+
+    with TestClient(server.create_app(server.MemoryStore(), audit_store=shared_audit)) as c1:
+        mcp_call(c1, "get_product", {"product_id": "motor_claims_notification"}, A)
+        assert len(c1.get("/api/agent-audit", headers=A).json()["entries"]) == 1
+
+    # Fresh app instance simulating a Databricks App restart keeps the durable audit trail.
+    with TestClient(server.create_app(server.MemoryStore(), audit_store=shared_audit)) as c2:
+        body = c2.get("/api/agent-audit", headers=A).json()
+        assert body["store"] == "memory" and body["scope"] == "mine"
+        assert len(body["entries"]) == 1
+        assert body["entries"][0]["tool"] == "get_product"
+        assert body["entries"][0]["product_id"] == "motor_claims_notification"
+
+
+def test_audit_records_write_decisions_and_state_delete_without_pii(agent_client, capsys):
+    # Create two feedback proposals; approve + hide one, reject the other, attempt unauthorized approve, delete state.
+    w1 = mcp_call(agent_client, "post_feedback", {
+        "product_id": "motor_claims_notification", "kind": "feedback",
+        "message": "Clear documentation", "client_name": "Claude Code",
+    }, A)["structuredContent"]["write_id"]
+    w2 = mcp_call(agent_client, "post_feedback", {
+        "product_id": "motor_claims_notification", "kind": "question",
+        "message": "Refresh window?", "client_name": "Cursor",
+    }, A)["structuredContent"]["write_id"]
+    assert agent_client.post(f"/api/agent-writes/{w1}/approve", json={"note": "PRIVATE-SECRET-NOTE-123"}, headers=A).status_code == 200
+    assert agent_client.post(f"/api/agent-writes/{w1}/hide", headers=A).status_code == 200
+    assert agent_client.post(f"/api/agent-writes/{w2}/approve", headers=B).status_code == 403
+    assert agent_client.post(f"/api/agent-writes/{w2}/reject", json={"note": "Duplicate"}, headers=A).status_code == 200
+    assert agent_client.put("/api/state/mkt.test", json={"value": "1"}, headers=A).status_code == 200
+    assert agent_client.delete("/api/state", headers=A).status_code == 200
+
+    a_entries = agent_client.get("/api/agent-audit", headers=A).json()["entries"]
+    tools = [(e["action_type"], e["tool"], e["outcome"], e["source_client"]) for e in a_entries]
+    assert ("mcp_tool", "post_feedback", "ok", "Claude Code") in tools
+    assert ("write_decision", "approve_write", "ok", "web-app") in tools
+    assert ("write_decision", "hide_write", "ok", "web-app") in tools
+    assert ("write_decision", "reject_write", "ok", "web-app") in tools
+    assert ("state_delete", "delete_state", "ok", "web-app") in tools
+    assert "PRIVATE-SECRET-NOTE-123" not in json.dumps(a_entries)
+    assert "PRIVATE-SECRET-NOTE-123" not in capsys.readouterr().out
+
+    # Denied decision by user B is audited under user B with outcome=denied.
+    b_entries = agent_client.get("/api/agent-audit", headers=B).json()["entries"]
+    assert any(e["action_type"] == "write_decision" and e["tool"] == "approve_write" and e["outcome"] == "denied" for e in b_entries)
+
+
+def test_audit_filtering_pagination_and_validation(agent_client):
+    mcp_call(agent_client, "get_product", {"product_id": "motor_claims_notification"}, A)
+    mcp_call(agent_client, "get_quality", {"product_id": "claims_reserving_inputs"}, A)
+    mcp_call(agent_client, "get_product", {"product_id": "unknown_product_xyz"}, A)
+    mcp_call(agent_client, "search_columns", {"query": "notification_id", "limit": 5}, A)
+
+    # Filter by tool, product_id, outcome, action_type.
+    assert len(agent_client.get("/api/agent-audit?tool=get_product", headers=A).json()["entries"]) == 2
+    assert len(agent_client.get("/api/agent-audit?product_id=claims_reserving_inputs", headers=A).json()["entries"]) == 1
+    assert len(agent_client.get("/api/agent-audit?outcome=error", headers=A).json()["entries"]) == 1
+    assert len(agent_client.get("/api/agent-audit?action_type=mcp_tool", headers=A).json()["entries"]) == 4
+
+    # Cursor pagination walks all 4 entries with zero duplicates or skips.
+    p1 = agent_client.get("/api/agent-audit?limit=2", headers=A).json()
+    assert len(p1["entries"]) == 2 and p1["next_cursor"]
+    p2 = agent_client.get(f"/api/agent-audit?limit=2&cursor={p1['next_cursor']}", headers=A).json()
+    assert len(p2["entries"]) == 2 and p2["next_cursor"] is None
+    seen_ids = [e["id"] for e in p2["entries"]] + [e["id"] for e in p1["entries"]]
+    assert len(set(seen_ids)) == 4
+
+    # Date range filtering + validation errors.
+    first_ts = p2["entries"][0]["time"]
+    last_ts = p1["entries"][-1]["time"]
+    ranged = agent_client.get("/api/agent-audit", params={"from": first_ts, "to": last_ts}, headers=A).json()["entries"]
+    assert len(ranged) == 4
+    assert agent_client.get("/api/agent-audit?from=not-a-date", headers=A).status_code == 400
+    assert agent_client.get("/api/agent-audit", params={"from": "2027-01-01T00:00:00Z", "to": "2026-01-01T00:00:00Z"}, headers=A).status_code == 400
+    assert agent_client.get("/api/agent-audit?cursor=not-valid-base64", headers=A).status_code == 400
+    assert agent_client.get("/api/agent-audit?format=xml", headers=A).status_code == 400
+    assert agent_client.get("/api/agent-audit?action_type=bogus", headers=A).status_code == 400
+    assert agent_client.get("/api/agent-audit?outcome=bogus", headers=A).status_code == 400
+    assert agent_client.get("/api/agent-audit?limit=0", headers=A).status_code == 400
+    assert agent_client.get(f"/api/agent-audit?limit={server.MAX_AUDIT_LIMIT + 1}", headers=A).status_code == 400
+
+
+def test_audit_data_office_scope_authorization(monkeypatch, public_tree):
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("MKT_DATA_SOURCE", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_PORT", raising=False)
+    monkeypatch.setattr(server, "STATIC", public_tree / "prototype")
+
+    def fake_user_client(token: str):
+        groups = [SimpleNamespace(display="data_office")] if token == "user-do" else [SimpleNamespace(display="bu_a_users")]
+        return SimpleNamespace(current_user=SimpleNamespace(me=lambda: SimpleNamespace(groups=groups)))
+
+    with TestClient(server.create_app(server.MemoryStore(), user_client=fake_user_client)) as c:
+        mcp_call(c, "list_domains", {}, {**A, "x-forwarded-access-token": "user-a"})
+        mcp_call(c, "list_domains", {}, {**B, "x-forwarded-access-token": "user-do"})
+
+        # Regular caller cannot read workspace-wide audit or another caller's rows.
+        reg_headers = {**A, "x-forwarded-access-token": "user-a"}
+        assert c.get("/api/agent-audit?scope=all", headers=reg_headers).status_code == 403
+        assert c.get(f"/api/agent-audit?caller={B['x-forwarded-email']}", headers=reg_headers).status_code == 403
+        assert c.get("/api/agent-audit?scope=all", headers=A).status_code == 403  # No OBO token -> fail closed.
+
+        # Authenticated Data Office member can view workspace-wide or specific caller's rows.
+        do_headers = {**B, "x-forwarded-access-token": "user-do"}
+        all_resp = c.get("/api/agent-audit?scope=all", headers=do_headers)
+        assert all_resp.status_code == 200
+        body = all_resp.json()
+        assert body["scope"] == "all" and {e["caller"] for e in body["entries"]} == {A["x-forwarded-email"], B["x-forwarded-email"]}
+        only_a = c.get(f"/api/agent-audit?caller={A['x-forwarded-email']}", headers=do_headers).json()["entries"]
+        assert len(only_a) == 1 and only_a[0]["caller"] == A["x-forwarded-email"]
+
+
+def test_audit_csv_and_json_export_with_formula_sanitization(agent_client):
+    import csv
+    import io
+
+    # Inject a formula-prefixed client_name and confirm CSV export neutralizes it safely.
+    mcp_call(agent_client, "post_feedback", {
+        "product_id": "motor_claims_notification", "kind": "feedback",
+        "message": "Export test", "client_name": "=HYPERLINK(\"http://evil.example\")",
+    }, A)
+    csv_resp = agent_client.get("/api/agent-audit?format=csv", headers=A)
+    assert csv_resp.status_code == 200
+    assert csv_resp.headers["content-type"].startswith("text/csv")
+    assert 'filename="agent-audit.csv"' in csv_resp.headers["content-disposition"]
+    assert csv_resp.headers["cache-control"] == "no-store"
+    rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+    assert len(rows) == 1
+    assert rows[0]["source_client"].startswith("'=HYPERLINK")
+    assert rows[0]["tool"] == "post_feedback" and len(rows[0]["argument_hash"]) == 64
+
+    dl_json = agent_client.get("/api/agent-audit?format=json&download=1", headers=A)
+    assert dl_json.status_code == 200
+    assert 'filename="agent-audit.json"' in dl_json.headers["content-disposition"]
+    assert dl_json.json()["entries"][0]["tool"] == "post_feedback"
+
+
+def test_lakebase_audit_store_schema_and_parameterized_sql(monkeypatch):
+    from datetime import UTC, datetime
+
+    ts = datetime(2026, 12, 10, 15, 0, 0, tzinfo=UTC)
+    sample_row = (
+        "0001-abc", ts, "user-a", "a@example.com", "Cursor", "mcp_tool", "search_columns",
+        "motor_claims_notification", "notifications", "a" * 64, "ok", 3, 12.5, None,
+    )
+    pool = FakePool(fetch_map={"agent_audit": [sample_row]})
+    audit = server.LakebaseAuditStore("projects/p/branches/b/endpoints/e", pool=pool)
+    audit.append({
+        "id": "0001-abc", "time": ts.isoformat(), "caller": "user-a", "caller_label": "a@example.com",
+        "source_client": "Cursor", "action_type": "mcp_tool", "tool": "search_columns",
+        "product_id": "motor_claims_notification", "port_id": "notifications",
+        "argument_hash": "a" * 64, "outcome": "ok", "result_count": 3, "duration_ms": 12.5, "write_id": None,
+    })
+    rows, next_cursor = audit.query(caller="user-a", tool="search_columns", product_id="motor_claims_notification",
+                                    action_type="mcp_tool", outcome="ok", since=ts, until=ts, limit=10)
+    assert next_cursor is None and len(rows) == 1 and rows[0]["id"] == "0001-abc" and rows[0]["tool"] == "search_columns"
+
+    # Schema DDL ran once in exact order, followed by parameterized INSERT and SELECT.
+    schema_len = len(server._AUDIT_SCHEMA)
+    assert [sql for sql, _ in pool.log[:schema_len]] == list(server._AUDIT_SCHEMA)
+    data_calls = pool.log[schema_len:]
+    assert len(data_calls) == 2
+    assert "INSERT INTO marketplace.agent_audit" in data_calls[0][0]
+    assert "SELECT id, ts_utc" in data_calls[1][0] and "caller_id = %s" in data_calls[1][0]
+    assert "user-a" in data_calls[1][1] and "search_columns" in data_calls[1][1]
+
+    # make_audit_store selects LakebaseAuditStore when Postgres env vars are configured.
+    monkeypatch.setenv("MKT_POSTGRES_ENDPOINT", "projects/p/branches/b/endpoints/e")
+    monkeypatch.setenv("PGHOST", "db.example")
+    assert isinstance(server.make_audit_store(), server.LakebaseAuditStore)
+    monkeypatch.delenv("MKT_POSTGRES_ENDPOINT")
+    assert isinstance(server.make_audit_store(), server.MemoryAuditStore)
