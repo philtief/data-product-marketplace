@@ -63,6 +63,12 @@ LOCAL_USER = "local.user@example.com"
 REGISTRY_TABLES = (
     "repositories", "products", "ports", "contracts", "product_parts", "quality_results", "ingest_errors",
 )
+ROLLUP_REGISTRY_TABLES = (
+    "v_lineage_edges", "kpi_weekly", "product_usage_weekly", "product_cost_weekly", "uc_dq_monitoring",
+)
+FORBIDDEN_USAGE_KEYS = frozenset({
+    "executed_by", "user_email", "user_id", "user_name", "username", "principal_email", "person", "actor_email",
+})
 REGISTRY_CACHE_SECONDS = 60
 
 
@@ -442,7 +448,176 @@ def _registry_data(seed: dict, tables: dict[str, list[dict]]) -> dict:
             reg["build"] = "parts"
         products.append({"spec": spec, "registry": reg})
     seed.update(products=products, contracts=contracts, repositories=deepcopy(tables["repositories"]))
+    _apply_rollup_tables(seed, tables)
     return seed
+
+
+def _apply_rollup_tables(seed: dict, tables: dict[str, list[dict]]) -> None:
+    """Overlay optional lineage and observability rollup tables onto the registry catalogue payload."""
+    products_by_id = {p["spec"]["id"]: p for p in seed["products"]}
+    contracts = seed["contracts"]
+
+    # Live observed + declared lineage & drift (masked endpoints preserved, zero private leakage)
+    if "v_lineage_edges" in tables and tables["v_lineage_edges"] is not None:
+        live_edges = []
+        existing_nodes = {n["id"]: n for n in seed.get("lineage_nodes", [])}
+        for row in tables["v_lineage_edges"]:
+            from_id = str(row.get("from_product") or "").strip()
+            to_id = str(row.get("to_product") or "").strip()
+            if not from_id or not to_id:
+                continue
+            from_masked = str(row.get("from_masked", "")).lower() in {"true", "1"} or from_id.startswith("masked:")
+            to_masked = str(row.get("to_masked", "")).lower() in {"true", "1"} or to_id.startswith("masked:")
+            if from_masked:
+                existing_nodes.setdefault(from_id, {"id": from_id, "kind": "masked", "label": "Hidden local product"})
+            if to_masked:
+                existing_nodes.setdefault(to_id, {"id": to_id, "kind": "masked", "label": "Hidden local product"})
+            from_port = None if from_masked else row.get("from_port")
+            to_port = None if to_masked else row.get("to_port")
+            from_ref = f"{from_id}/{from_port}" if from_port else from_id
+            to_ref = f"{to_id}/{to_port}" if to_port else to_id
+            cols = [] if (from_masked or to_masked) else _json_value(row.get("columns_json"), [])
+            declared = str(row.get("declared", "")).lower() in {"true", "1"}
+            observed = str(row.get("observed", "")).lower() in {"true", "1"}
+            drift = str(row.get("drift_status") or (
+                "aligned" if (declared and observed) else ("observed_not_declared" if observed else "declared_not_seen_90d")
+            ))
+            live_edges.append({
+                "from": from_ref,
+                "to": to_ref,
+                "declared": declared,
+                "observed": observed,
+                "drift_status": drift,
+                "last_seen_at": row.get("last_seen_at"),
+                "columns": cols if isinstance(cols, list) else [],
+            })
+        seed["lineage_edges"] = live_edges
+        seed["lineage_nodes"] = list(existing_nodes.values())
+
+    # Group/BU aggregated product usage (strictly zero person-level telemetry)
+    if "product_usage_weekly" in tables and tables["product_usage_weekly"] is not None:
+        usage_rows = tables["product_usage_weekly"]
+        weeks = sorted({str(r.get("week_start") or "") for r in usage_rows if r.get("week_start")})
+        recent_4w = set(weeks[-4:]) if weeks else set()
+        recent_12w = weeks[-12:]
+        usage_agg: dict[str, dict[str, Any]] = {
+            pid: {"q30": 0, "q90": 0, "xbu30": 0, "groups": {}, "weekly": {}}
+            for pid in products_by_id
+        }
+        for row in usage_rows:
+            if FORBIDDEN_USAGE_KEYS.intersection(k.lower() for k in row.keys()):
+                raise ValueError("Person-level usage columns are forbidden in product_usage_weekly")
+            pid = str(row.get("product_id") or "")
+            if pid not in usage_agg:
+                continue
+            slot = usage_agg[pid]
+            owner_bu = str(products_by_id[pid]["spec"].get("tenant") or "")
+            consumer_bu = str(row.get("consumer_bu") or "")
+            wk = str(row.get("week_start") or "")
+            q = int(float(row.get("query_count") or 0))
+            grp = int(float(row.get("reader_group_count") or 0))
+            slot["q90"] += q
+            if wk:
+                slot["weekly"][wk] = slot["weekly"].get(wk, 0) + q
+            if not recent_4w or wk in recent_4w:
+                slot["q30"] += q
+                if consumer_bu and consumer_bu != owner_bu and consumer_bu != "UNKNOWN":
+                    slot["xbu30"] += q
+            if grp > 0 and consumer_bu and consumer_bu != "UNKNOWN":
+                slot["groups"][consumer_bu] = max(slot["groups"].get(consumer_bu, 0), grp)
+        for pid, slot in usage_agg.items():
+            use = products_by_id[pid]["registry"].setdefault("use", {})
+            use["queries_30d"] = slot["q30"]
+            use["cross_bu_reads_30d"] = slot["xbu30"]
+            use["reader_groups_by_bu"] = dict(sorted(slot["groups"].items()))
+            use["weekly_queries"] = [slot["weekly"].get(w, 0) for w in recent_12w] if recent_12w else []
+            use["unused_90d"] = slot["q90"] == 0
+
+    # Tagged billing cost per product (None when untagged)
+    if "product_cost_weekly" in tables and tables["product_cost_weekly"] is not None:
+        cost_map = {str(r.get("product_id") or ""): r for r in tables["product_cost_weekly"]}
+        for pid, prod in products_by_id.items():
+            if pid in cost_map:
+                raw_cost = cost_map[pid].get("cost_eur_month")
+                prod["registry"].setdefault("use", {})["cost_eur_month"] = (
+                    round(float(raw_cost), 2) if raw_cost is not None and raw_cost != "" else None
+                )
+
+    # Native Unity Catalog Data Quality Monitoring alongside ODCS CI
+    if "uc_dq_monitoring" in tables and tables["uc_dq_monitoring"] is not None:
+        by_prod: dict[str, list[dict[str, Any]]] = {}
+        for row in tables["uc_dq_monitoring"]:
+            pid = str(row.get("product_id") or "")
+            cid = str(row.get("contract_id") or "")
+            raw_status = str(row.get("status") or row.get("monitor_status") or "unknown").lower()
+            norm_status = "passed" if raw_status in {"healthy", "passed", "ok"} else (
+                "failed" if raw_status in {"unhealthy", "failed", "anomaly"} else "unknown"
+            )
+            entry = {
+                "port_id": str(row.get("port_id") or ""),
+                "contract_id": cid,
+                "source": "uc_monitor",
+                "source_label": "UC Monitor",
+                "status": norm_status,
+                "freshness_status": str(row.get("freshness_status") or "unknown").lower(),
+                "completeness_status": str(row.get("completeness_status") or "unknown").lower(),
+                "checked_at": str(row.get("checked_at") or ""),
+            }
+            if cid and cid in contracts:
+                contracts[cid].setdefault("registry", {})["uc_monitor"] = entry
+            if pid in products_by_id:
+                by_prod.setdefault(pid, []).append(entry)
+        for pid, entries in by_prod.items():
+            products_by_id[pid]["registry"]["uc_monitor_checks"] = entries
+
+    # Live weekly KPI snapshots + configured governance target lines
+    if "kpi_weekly" in tables and tables["kpi_weekly"]:
+        rows = tables["kpi_weekly"]
+        weeks = sorted({str(r.get("week_start") or "") for r in rows if r.get("week_start")})[-12:]
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            kid = str(r.get("kpi_id") or "").strip()
+            if kid:
+                grouped.setdefault(kid, []).append(r)
+        seed_items = {it["id"]: it for it in seed.get("kpis", {}).get("items", [])}
+        bu_regions = {bu["id"]: bu["region"] for bu in seed.get("bus", [])}
+        live_items = []
+        for kid, krows in grouped.items():
+            krows_sorted = sorted(krows, key=lambda x: str(x.get("week_start") or ""))
+            latest = krows_sorted[-1]
+            by_wk = {str(r.get("week_start") or ""): float(r.get("value") or 0) for r in krows_sorted}
+            series = [by_wk.get(w, float(latest.get("value") or 0)) for w in weeks] if weeks else [float(latest.get("value") or 0)]
+            while len(series) < 5:
+                series.insert(0, series[0])
+            by_bu_raw = _json_value(latest.get("by_bu_json"), {})
+            by_bu = {bu: [float(val)] * len(series) for bu, val in by_bu_raw.items()} if isinstance(by_bu_raw, dict) else {}
+            by_region: dict[str, list[float]] = {}
+            for reg in sorted(set(bu_regions.values())):
+                vals = [float(by_bu_raw[b]) for b, rname in bu_regions.items() if rname == reg and b in by_bu_raw]
+                if vals:
+                    by_region[reg] = [round(sum(vals) / len(vals), 1)] * len(series)
+            base = deepcopy(seed_items.get(kid, {}))
+            base.update({
+                "id": kid,
+                "name": str(latest.get("name") or base.get("name") or kid.replace("_", " ").title()),
+                "definition": str(latest.get("definition") or base.get("definition") or ""),
+                "unit": str(latest.get("unit") or base.get("unit") or "pct"),
+                "source": str(latest.get("source") or base.get("source") or "group_registry"),
+                "group_series": series,
+                "by_bu": by_bu or base.get("by_bu", {}),
+                "by_region": by_region or base.get("by_region", {}),
+            })
+            if latest.get("target") is not None and latest.get("target") != "":
+                base["target"] = float(latest["target"])
+                base["target_operator"] = str(latest.get("target_operator") or ">=")
+                base["target_label"] = str(latest.get("target_label") or f"Target {base['target_operator']} {base['target']:g}")
+            live_items.append(base)
+        if live_items:
+            seed.setdefault("kpis", {})
+            if weeks:
+                seed["kpis"]["weeks"] = weeks
+            seed["kpis"]["items"] = live_items
+            seed["kpis"]["is_live"] = True
 
 
 class TooManyKeysError(Exception):
@@ -1846,6 +2021,14 @@ def create_app(
     registry_mode = os.getenv("MKT_DATA_SOURCE") == "registry"
     registry_schema = os.getenv("MKT_REGISTRY_SCHEMA", "")
     warehouse = os.getenv("DATABRICKS_WAREHOUSE_ID", "")
+    raw_rollups = (os.getenv("MKT_REGISTRY_ROLLUPS") or "").strip()
+    if raw_rollups.lower() in {"1", "true", "yes", "all"}:
+        enabled_rollups: tuple[str, ...] = ROLLUP_REGISTRY_TABLES
+    elif raw_rollups:
+        requested = [part.strip() for part in raw_rollups.split(",") if part.strip()]
+        enabled_rollups = tuple(t for t in requested if t in ROLLUP_REGISTRY_TABLES)
+    else:
+        enabled_rollups = ()
     registry_cache: dict[bytes, tuple[float, dict]] = {}
     registry_lock = threading.Lock()
 
@@ -1865,9 +2048,10 @@ def create_app(
                 return registry_cache[key][1]
         try:
             workspace_client = make_user_client(token)
-            with ThreadPoolExecutor(max_workers=len(REGISTRY_TABLES)) as executor:
+            all_names = REGISTRY_TABLES + enabled_rollups
+            with ThreadPoolExecutor(max_workers=len(all_names)) as executor:
                 reads = {name: executor.submit(_registry_query, workspace_client, warehouse, registry_schema, name)
-                         for name in REGISTRY_TABLES}
+                         for name in all_names}
                 tables = {name: future.result() for name, future in reads.items()}
         except Exception as error:
             raise HTTPException(503, "Registry unavailable", headers={"Cache-Control": "no-store"}) from error

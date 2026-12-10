@@ -2668,6 +2668,43 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     assert(await page.locator(".graph-node").count() < graphCountBefore, "Classification filter chip must filter graph nodes.");
     await page.locator('[data-graph-classification="restricted"]').click();
 
+    // Tabular impact analysis & sanitized CSV exports.
+    await page.locator("#blast-select").selectOption("notifications");
+    await page.locator('[data-graph-view="impact"]').click();
+    assert.equal(await page.locator('[data-graph-view="impact"]').getAttribute("aria-pressed"), "true");
+    assert(await page.locator("#impact-analysis .impact-table").isVisible());
+    const impactRows90 = await page.locator("[data-impact-row]").count();
+    assert(impactRows90 >= 3, `Expected visible downstream blast rows in Impact table, got ${impactRows90}`);
+    assert(await page.locator('[data-impact-masked]').isVisible(), "Masked local downstream dependents must be aggregated into a count line.");
+    const maskedText = await page.locator('#impact-analysis').innerText();
+    assert(!maskedText.includes("bu_b_private"), "Impact table must never leak masked node names.");
+    await page.locator('[data-graph-window="395"]').click();
+    assert.equal(await page.locator('[data-graph-window="395"]').getAttribute("aria-pressed"), "true");
+    assert(await page.locator("[data-impact-row]").count() >= impactRows90);
+    await page.locator('[data-graph-window="30"]').click();
+    assert.equal(await page.locator('[data-graph-window="30"]').getAttribute("aria-pressed"), "true");
+    await page.locator('[data-graph-window="90"]').click();
+    await noOverflow("Graph impact table");
+    await page.screenshot({ path: path.join(artifactDir, "graph-impact.png") });
+    const csvCheck = await page.evaluate(() => {
+      const csv = window.MKT_CSV.toCsv(
+        ["Name", "Formula", "Comma"],
+        [["Safe", "=CMD|' /C calc'!A0", "a, \"b\"\nc"], ["Plus", "+1+1", " -2"], ["At", "@SUM(A1)", "normal"]]
+      );
+      return csv;
+    });
+    assert(csvCheck.includes("'=CMD"), "CSV must neutralize leading =");
+    assert(csvCheck.includes("'+1+1"), "CSV must neutralize leading +");
+    assert(csvCheck.includes("' -2"), "CSV must neutralize leading whitespace + -");
+    assert(csvCheck.includes("'@SUM(A1)"), "CSV must neutralize leading @");
+    assert(csvCheck.includes('"a, ""b""\nc"'), "CSV must RFC-4180 quote commas, quotes, and newlines");
+    await page.locator('[data-graph-view="visual"]').click();
+    await visit("find");
+    assert(await page.locator('[data-action="export-directory-csv"]').isVisible());
+    await visit("governance");
+    assert(await page.locator('[data-action="export-coverage-csv"]').isVisible());
+    assert(await page.locator('[data-action="export-analyses-csv"]').isVisible());
+
     await checkAppState(page, visit, panel, selectScope);
     await checkDomainProducts(page, visit, panel, noOverflow);
     await checkTask5Features(page, visit, panel, noOverflow, selectScope);

@@ -525,6 +525,7 @@
     hall: null, aisle: null, markedAisle: null, directoryLimit: 50, directorySort: "hall", directoryMode: "products", policy: null,
     pendingColumn: null, highlightedColumn: null, termLookupQuery: "", expandedTerm: "",
     graphDirection: "both", graphDepth: 1, graphPorts: false, graphBlast: "", graphHideUnrelated: false, graphSelectedNode: "",
+    graphView: "visual", graphWindow: 90,
     graphClassification: new Set(), graphCertification: new Set(),
     panel: null, sortKey: "name", sortDirection: 1,
     kpiRegion: "All", selectedKpi: "", kpiSortKey: "current", kpiSortDirection: -1,
@@ -541,6 +542,32 @@
   const auditUi = {loading: false, loaded: false, error: "", entries: [], store: "", scope: "mine", action: "", outcome: ""};
   let directoryTimer, toastTimer, draftTimer, lastPanelTrigger, graphObserver, lastProduct;
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const sanitizeCsvCell = value => {
+    const text = String(value ?? "").replace(/\r\n?/g, "\n");
+    return /^[ \t]*[=+\-@\t\r]/.test(text) ? "'" + text : text;
+  };
+  const toSafeCsv = (headers, rows) => {
+    const encode = cell => {
+      const safe = sanitizeCsvCell(cell);
+      return /[",\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+    };
+    return [headers, ...rows].map(row => row.map(encode).join(",")).join("\r\n") + "\r\n";
+  };
+  const downloadCsv = (filename, headers, rows) => {
+    const csv = toSafeCsv(headers, rows);
+    const blob = new Blob([csv], {type: "text/csv;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Exported ${fmt(rows.length)} row${rows.length === 1 ? "" : "s"} to ${filename}`);
+    return csv;
+  };
+  window.MKT_CSV = {sanitizeCell: sanitizeCsvCell, toCsv: toSafeCsv};
   const icon = (name, small = false) => `<svg class="icon${small ? " icon-small" : ""}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const workspace = id => "https://" + bus[id === "GROUP" ? data.meta.user.tenant : id].workbench;
   const fmt = number => new Intl.NumberFormat("en-GB").format(number);
@@ -878,7 +905,7 @@
       <div class="filter-chips">${filterMenu("type", "Type", Object.entries(typeNames))}${filterMenu("kind", "Port kind", [...new Set(Object.values(kinds).map(k => k.group))].map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)]))}${filterMenu("platform", "Platform", platformOptions)}${filterMenu("certification", "Certification", ["gold", "silver", "bronze", "none"].map(v => [v, v === "none" ? "None" : v.charAt(0).toUpperCase() + v.slice(1)]))}${filterMenu("status", "Status", ["active", "deprecated", "draft", "proposed", "retired"].map(v => [v, v.charAt(0).toUpperCase() + v.slice(1)]))}<button class="filter-chip" data-action="watching-filter" aria-pressed="${state.watchingOnly}">${icon("watch", true)}Watching</button><button class="filter-chip" data-action="stars-filter" aria-pressed="${state.starsOnly}">${icon("star", true)}My stars</button>${filtered ? `<button class="text-button" data-action="clear-filters">Clear filters${state.hall ? ` · ${state.hall}` : ""}${state.policy ? ` · ${state.policy}` : ""}</button>` : ""}</div><div class="save-view-tools">${savedViewControls()}</div></div></div></div>
       <div class="find-workspace${filtered && found.length <= 10 ? " is-focused-search" : ""}"><section aria-labelledby="plan-title"><div class="workspace-title"><h2 id="plan-title">The hall plan</h2><div class="plan-key"><span><i class="key-stand"></i>Aisle</span><span><i class="key-stand lit"></i>Lit stands · matching share</span></div></div>
       <div class="plan-scroll" tabindex="0" aria-label="Hall plan; arrow keys move between aisles"><div class="hall-plan">${Object.entries(data.meta.families).map(([family, name], index) => `<div class="hall-row family-${family}"><div class="family-label"><strong>${family}</strong><span>${name}</span><span class="family-total" data-family-total="${family}"></span></div><div class="hall-grid">${data.domains.filter(d => d.family === family).map(d => `<section class="hall" aria-label="Hall ${d.hall}: ${esc(d.name)}"><div class="hall-sign">${hallChip(d.hall)}<span class="hall-name">${esc(d.name.replace(/ Management$/, ""))}</span><span class="hall-total" data-hall-total="${d.hall}"></span></div>${capabilities(d).map(capability => `<button class="aisle${capability.aisle === 0 ? " aisle-domain" : ""}" data-aisle="${d.hall}·${String(capability.aisle).padStart(2, "0")}" data-hall="${d.hall}" data-aisle-number="${capability.aisle}" style="--delay:${index * 24}ms" aria-pressed="false" tabindex="-1" aria-describedby="stand-tooltip"><span class="aisle-number">${String(capability.aisle).padStart(2, "0")}</span><span class="aisle-name">${esc(capability.name)}</span><span class="aisle-count"></span><span class="aisle-track"><span class="aisle-strip"><span class="aisle-fill"></span></span></span></button>`).join("")}</section>`).join("")}</div></div>`).join("")}</div></div><p class="plan-help">Strip lengths use a square-root scale within each hall. Select an aisle to filter the directory. Arrow keys move; Enter selects; Esc clears.</p></section>
-      <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools">${modeSwitch}${sortControl}<span class="quiet" id="result-count">${countLabel}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="${isColumns ? "Column directory" : "Product directory"}" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : renderRows()}</div><div class="directory-pagination"><span id="page-count">${totalItems ? `Showing 1 to ${Math.min(totalItems, state.directoryLimit)} of ${fmt(totalItems)}` : "Showing 0 of 0"}</span>${totalItems > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}</div></div></section></div>`;
+      <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools">${modeSwitch}${sortControl}<span class="quiet" id="result-count">${countLabel}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="${isColumns ? "Column directory" : "Product directory"}" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : renderRows()}</div><div class="directory-pagination"><span id="page-count">${totalItems ? `Showing 1 to ${Math.min(totalItems, state.directoryLimit)} of ${fmt(totalItems)}` : "Showing 0 of 0"}</span><div class="pagination-actions">${totalItems > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}<button type="button" class="export-csv-btn" data-action="export-directory-csv" ${totalItems ? "" : "disabled"}>Export CSV</button></div></div></div></section></div>`;
     if (existingPlan) {
       const next = document.createElement("div"); next.innerHTML = markup;
       [".page-heading", ".find-notices", ".find-controls"].forEach(selector => main.querySelector(selector).replaceWith(next.querySelector(selector)));
@@ -1468,7 +1495,7 @@
       state.tab = state.pendingTab || "Overview"; state.pendingTab = "";
       state.highlightedColumn = state.pendingColumn && state.pendingColumn.productId === id ? state.pendingColumn : null;
       state.pendingColumn = null;
-      state.graphPorts = false; state.graphBlast = ""; state.graphHideUnrelated = false; state.graphSelectedNode = "";
+      state.graphPorts = false; state.graphBlast = ""; state.graphHideUnrelated = false; state.graphSelectedNode = ""; state.graphView = "visual"; state.graphWindow = 90;
       state.graphClassification.clear(); state.graphCertification.clear();
       lastProduct = id;
     } else if (state.pendingTab || (state.pendingColumn && state.pendingColumn.productId === id)) {
@@ -1658,10 +1685,23 @@
       const cols = Object.entries(registry.property_results || {}).filter(([, res]) => res === "fail").map(([name]) => name);
       return cols.length ? [{port, cols}] : [];
     });
+    const ucMonitorRows = p.outputPorts.map(port => {
+      const {registry} = data.contracts[port.contractId];
+      const uc = registry.uc_monitor;
+      const ciPassed = registry.ci?.status === "passed";
+      return {port, ciPassed, ciAt: registry.ci?.checked_at || data.meta.refreshed_at, uc};
+    });
     const qualitySource = isExternal(p)
-      ? `<section class="section" id="expectation-results"><h2>Contract tests in CI</h2><p class="quiet" style="margin:-10px 0 12px">Checks run in CI through the Data Contract CLI against the <code>prod</code> server (${esc(platformLabel(p.platform))}).</p><div class="table-scroll"><table><thead><tr><th>Port</th><th>Server</th><th>Latest result</th><th>Checked</th><th>Command</th></tr></thead><tbody>${p.outputPorts.map(port => { const {doc, registry} = data.contracts[port.contractId]; const srv = (doc.servers || [])[0] || {}; const passed = registry.ci.status === "passed"; return `<tr><td>${portCode(p, port)} ${esc(port.name)}</td><td><code>${esc(srv.server || "prod")}</code> · ${esc(srv.type || p.platform)}</td><td><span class="prop-quality ${passed ? "pass" : "fail"}">${icon(passed ? "check" : "close", true)}${passed ? "Pass" : "Fail"}</span></td><td>${esc(registry.ci.checked_at)}</td><td><code>datacontract test --server prod ${esc(doc.id)}.yaml</code></td></tr>`; }).join("")}</tbody></table></div><p class="panel-note">Latest CI run results reported to the registry. Snapshot · ${data.meta.refreshed_at}.</p></section>`
-      : `<section class="section" id="anomaly-detection"><h2>Anomaly detection</h2><p class="quiet" style="margin:-10px 0 12px">Sample health comes from expectations and contract tests.</p></section>
-    <section class="section" id="expectation-results"><h2>Expectations and contract tests</h2><div class="health-line"><span>Freshness expectation<strong>${p.health.freshness_hours} hours since refresh</strong></span><span>Completeness expectation<strong>${p.health.completeness_pct}%</strong></span></div><p class="panel-note">Latest expectation measurements and the contract-test results above. Registry snapshot · ${data.meta.refreshed_at}.</p></section>`;
+      ? `<section class="section" id="expectation-results"><h2>Contract tests in CI <span class="dq-source-badge dq-source-odcs">ODCS CI</span></h2><p class="quiet" style="margin:-10px 0 12px">Checks run in CI through the Data Contract CLI against the <code>prod</code> server (${esc(platformLabel(p.platform))}).</p><div class="table-scroll"><table><thead><tr><th>Port</th><th>Server</th><th>Source</th><th>Latest result</th><th>Checked</th><th>Command</th></tr></thead><tbody>${p.outputPorts.map(port => { const {doc, registry} = data.contracts[port.contractId]; const srv = (doc.servers || [])[0] || {}; const passed = registry.ci.status === "passed"; return `<tr><td>${portCode(p, port)} ${esc(port.name)}</td><td><code>${esc(srv.server || "prod")}</code> · ${esc(srv.type || p.platform)}</td><td><span class="dq-source-badge dq-source-odcs">ODCS CI</span></td><td><span class="prop-quality ${passed ? "pass" : "fail"}">${icon(passed ? "check" : "close", true)}${passed ? "Pass" : "Fail"}</span></td><td>${esc(registry.ci.checked_at)}</td><td><code>datacontract test --server prod ${esc(doc.id)}.yaml</code></td></tr>`; }).join("")}</tbody></table></div><p class="panel-note">Latest CI run results reported to the registry. Snapshot · ${data.meta.refreshed_at}.</p></section>`
+      : `<section class="section" id="anomaly-detection"><h2>Anomaly detection</h2><p class="quiet" style="margin:-10px 0 12px">${ucMonitorRows.some(r => r.uc) ? "Live checks from Unity Catalog Data Quality Monitoring alongside ODCS contract tests." : "Sample health comes from expectations and contract tests."}</p></section>
+    <section class="section" id="expectation-results"><h2>Expectations and contract tests</h2><div class="health-line"><span>Freshness expectation<strong>${p.health.freshness_hours} hours since refresh</strong></span><span>Completeness expectation<strong>${p.health.completeness_pct}%</strong></span></div><ul class="dq-source-list" data-dq-sources>${ucMonitorRows.flatMap(({port, ciPassed, ciAt, uc}) => {
+        const items = [`<li class="dq-source-row">${portCode(p, port)}<strong>${esc(port.name)}</strong><span class="dq-source-badge dq-source-odcs">ODCS CI</span><span class="prop-quality ${ciPassed ? "pass" : "fail"}">${icon(ciPassed ? "check" : "close", true)}${ciPassed ? "Pass" : "Fail"}</span><span class="quiet">${esc(ciAt)}</span></li>`];
+        if (uc) {
+          const ok = uc.status === "passed";
+          items.push(`<li class="dq-source-row" data-uc-monitor-port="${esc(port.id)}">${portCode(p, port)}<strong>${esc(port.name)}</strong><span class="dq-source-badge dq-source-uc">UC Monitor</span><span class="prop-quality ${ok ? "pass" : "fail"}">${icon(ok ? "check" : "close", true)}${ok ? "Pass" : "Fail"}</span><span class="quiet">Freshness: ${esc(uc.freshness_status)} · Completeness: ${esc(uc.completeness_status)} · ${esc(uc.checked_at)}</span></li>`);
+        }
+        return items;
+      }).join("")}</ul><p class="panel-note">Latest expectation measurements, UC Data Quality Monitoring checks and contract-test results. Registry snapshot · ${data.meta.refreshed_at}.</p></section>`;
     return `<h2 style="font-size:var(--lead)">The last ${p.quality_history.length} quality runs</h2><p class="quiet">One daily run per published port. Hover a run for its date and result.</p><p class="run-result-key"><span class="run-key-item pass">${icon("check", true)}Pass</span> · <span class="run-key-item fail">${icon("close", true)}Fail</span></p>
     ${p.outputPorts.map(port => {
       const {registry} = data.contracts[port.contractId];
@@ -1705,7 +1745,11 @@
       return `<tr data-agent-consumer="${esc(write.id)}"><th scope="row">${esc(consumer.consumer_name)}<p class="quiet">${esc(consumer.purpose)}</p></th><td>Agent</td><td>${consumer.service_principal ? `<code>${esc(consumer.service_principal)}</code>` : "Service principal not given"}<br><small>${agentSource(write)}</small></td><td>${esc(port?.name || write.port_id)}</td><td>${esc(write.payload.output_description || "Not specified")}</td><td>Not scheduled</td><td>Approved</td></tr>`;
     }).join("");
     const consumersSection = `<section class="section" id="use-consumers" aria-labelledby="use-consumers-title"><h2 id="use-consumers-title">Consumers${consumerCount ? ` (${consumerCount})` : ""}</h2>${agentActionMessage()}${agentLoadNote() || ""}${consumerCount ? `<div class="table-scroll"><table class="consumers-table"><thead><tr><th>Name</th><th>Kind</th><th>Owner</th><th>Ports read</th><th>Output</th><th>Review date</th><th>Status</th></tr></thead><tbody>${consumerRows}</tbody></table></div>` : `<p class="quiet">No registered services read this product yet.</p>`}${isOwner(p) ? `<div class="panel-actions"><button type="button" data-action="register-service" data-product="${esc(p.id)}">Register a service</button></div>` : ""}<p class="panel-note">Consumers are recorded as YAML entries in Git next to the products. Access requests still go through the access management system.</p><p class="panel-note">Agent registrations appear after the named person approves them in My tasks. Registration grants no data access.</p></section>`;
-    return `<div class="product-columns"><section><h2 style="font-size:var(--lead);margin-bottom:14px">Reader groups by BU</h2><table><thead><tr><th>BU</th><th class="number">Reader groups</th><th>Relationship</th></tr></thead><tbody>${readers.map(([id, count]) => `<tr><th scope="row">${bus[id].name}</th><td class="number">${count}</td><td>${id === p.tenant ? "Producing BU" : "Cross-BU consumer"}</td></tr>`).join("")}</tbody></table><p class="panel-note">Counts by group and BU. No person is shown.</p></section><section><h2 style="font-size:var(--lead);margin-bottom:14px">Use and cost</h2><table><tbody><tr><th>Cross-BU reads · last 30 days</th><td class="number">${fmt(p.use.cross_bu_reads_30d)}</td></tr><tr><th>Queries · last 30 days</th><td class="number">${fmt(p.use.queries_30d)}</td></tr>${p.status !== "draft" && p.use.requests_30d !== undefined ? `<tr><th>Access requests · last 30 days</th><td class="number">${fmt(p.use.requests_30d)} <span class="quiet">(from the access management system)</span></td></tr>` : ""}<tr><th>Cost · November 2026</th><td class="number">EUR ${p.use.cost_eur_month.toFixed(2)}</td></tr><tr><th>Reader BUs</th><td class="number">${readers.length}</td></tr></tbody></table>${weeklyHtml}<p class="panel-note">${useNote}</p><section class="section"><h2>Use cases</h2>${p.use.use_cases.map(name => `<span class="use-case">${esc(name)}</span>`).join("")}</section></section></div>${consumersSection}`;
+    const costDisplay = p.use.cost_eur_month === null || p.use.cost_eur_month === undefined
+      ? `<span class="quiet">Untagged</span>`
+      : `EUR ${Number(p.use.cost_eur_month).toFixed(2)}`;
+    const unusedBadge = p.use.unused_90d ? ` <span class="kpi-target-badge is-below" data-unused-90d>Unused 90d</span>` : "";
+    return `<div class="product-columns"><section><h2 style="font-size:var(--lead);margin-bottom:14px">Reader groups by BU</h2><table><thead><tr><th>BU</th><th class="number">Reader groups</th><th>Relationship</th></tr></thead><tbody>${readers.map(([id, count]) => `<tr><th scope="row">${bus[id]?.name || esc(id)}</th><td class="number">${count}</td><td>${id === p.tenant ? "Producing BU" : "Cross-BU consumer"}</td></tr>`).join("")}</tbody></table><p class="panel-note">Counts by group and BU. No person is shown.</p></section><section><h2 style="font-size:var(--lead);margin-bottom:14px">Use and cost</h2><table><tbody><tr><th>Cross-BU reads · last 30 days</th><td class="number">${fmt(p.use.cross_bu_reads_30d)}</td></tr><tr><th>Queries · last 30 days</th><td class="number">${fmt(p.use.queries_30d)}${unusedBadge}</td></tr>${p.status !== "draft" && p.use.requests_30d !== undefined ? `<tr><th>Access requests · last 30 days</th><td class="number">${fmt(p.use.requests_30d)} <span class="quiet">(from the access management system)</span></td></tr>` : ""}<tr><th>Cost · November 2026</th><td class="number">${costDisplay}</td></tr><tr><th>Reader BUs</th><td class="number">${readers.length}</td></tr></tbody></table>${weeklyHtml}<p class="panel-note">${useNote}</p><section class="section"><h2>Use cases</h2>${p.use.use_cases.map(name => `<span class="use-case">${esc(name)}</span>`).join("")}</section></section></div>${consumersSection}`;
   }
 
   function renderVersions(p) {
@@ -1882,16 +1926,151 @@
     return `<${p && !hidden ? "a" : "button"} ${p && !hidden ? `href="#/product/${p.id}"` : `type="button" data-graph-select="${item.id}" aria-pressed="${anchor}"`} class="graph-node${p && !hidden ? ` family-${p.domain[0]}` : ""}${hidden ? " masked" : ""}${graph.blast.has(item.id) ? " is-highlight" : ""}${anchor ? " is-anchor" : ""}" data-node="${item.id}" data-node-kind="${esc(node?.kind || (p ? "product" : "asset"))}" data-direction="${direction}" title="${hidden ? "Browse permission is required to see this node" : "Highlight the path to this product"}">${hidden ? `<span class="node-kind">${icon("lock")}Restricted node</span><strong>Not visible to you</strong>` : p ? `${chip(p)}<span class="node-name">${esc(p.name)}</span><span class="node-kind">${ownerName(p)}${isExternal(p) ? ` · ${esc(platformLabel(p.platform))}` : ""}${item.depth > 1 ? " · depth 2" : ""}</span>` : `<span class="node-kind">${icon(nodeIcons[node?.kind] || "graph")}${esc(nodeKindText)}</span><span class="node-name">${esc(node?.name || item.id)}</span>${node?.kind === "part" ? partStatus(node.status) : ""}`}${flag}</${p && !hidden ? "a" : "button"}>`;
   }
 
+  function extractPortColumnsAndTerms(prod, portFilter = "") {
+    const colNames = new Set();
+    const termIds = new Set();
+    (prod.outputPorts || []).forEach(port => {
+      if (portFilter && port.id !== portFilter) return;
+      const doc = data.contracts[port.contractId]?.doc;
+      (doc?.schema || []).forEach(sch => {
+        (sch.properties || []).forEach(prop => {
+          if (prop.name) colNames.add(prop.name);
+          (prop.authoritativeDefinitions || []).forEach(def => {
+            const parts = String(def.url || "").replace(/\/+$/, "").split("/").filter(Boolean);
+            const id = parts.length >= 2 && /^v\d+/i.test(parts.at(-1)) ? parts.at(-2) : parts.at(-1);
+            if (id) termIds.add(id);
+          });
+        });
+      });
+    });
+    return {colNames, termIds};
+  }
+
+  function buildImpactAnalysis(p, graph) {
+    const sourceMeta = extractPortColumnsAndTerms(p, state.graphBlast);
+    const items = state.graphBlast
+      ? graph.downstream.filter(item => graph.blast.has(item.id))
+      : graph.downstream;
+    const rows = [];
+    let maskedCount = 0;
+    items.forEach(item => {
+      const edge = item.edge || {};
+      const lastSeenDays = typeof edge.last_seen_days === "number"
+        ? edge.last_seen_days
+        : edge.observed
+          ? (edge.external ? 14 : 7)
+          : 120;
+      if (lastSeenDays > state.graphWindow) return;
+      const targetProd = byId[item.id];
+      const node = nodes[item.id];
+      const hidden = (targetProd && !canBrowse(targetProd)) || node?.kind === "masked";
+      if (hidden) { maskedCount += 1; return; }
+      const isOutside = node?.output_to === "outside_group" || edge.output_to === "outside_group";
+      const status = edge.observed && !edge.declared
+        ? "Observed only · no contract"
+        : edge.declared && !edge.observed
+          ? "Declared · not seen in 90d"
+          : isOutside
+            ? (edge.outbound_allowed === false ? "Outside group · not allowed" : "Outside group")
+            : edge.external
+              ? "External lineage"
+              : "Declared & observed";
+      const severity = (edge.observed && !edge.declared) || (isOutside && edge.outbound_allowed === false)
+        ? "critical"
+        : (edge.declared && !edge.observed) ? "warning" : "ok";
+      let affectedColumns = [];
+      let columnSource = "port";
+      if (Array.isArray(edge.columns) && edge.columns.length) {
+        affectedColumns = [...new Set(edge.columns.map(String))];
+        columnSource = "observed";
+      } else if (targetProd) {
+        const targetMeta = extractPortColumnsAndTerms(targetProd);
+        const sharedCols = [...targetMeta.colNames].filter(col => sourceMeta.colNames.has(col));
+        if (sharedCols.length) {
+          affectedColumns = sharedCols.sort();
+          columnSource = "contract";
+        } else {
+          const sharedTerms = [...targetMeta.termIds].filter(t => sourceMeta.termIds.has(t));
+          if (sharedTerms.length) {
+            affectedColumns = sharedTerms.sort();
+            columnSource = "terms";
+          }
+        }
+      }
+      const kindLabel = targetProd
+        ? "Data product"
+        : node?.kind === "service"
+          ? `Service (${node.consumer_kind || "consumer"})`
+          : (node?.kind || "asset").replace("_", " ");
+      const owner = targetProd
+        ? `${ownerName(targetProd)} · ${targetProd.team?.name || ""}`.replace(/ · $/, "")
+        : (node?.owner || (node?.bu && bus[node.bu]?.name) || "Consumer owner");
+      const activity = lastSeenDays <= 30 ? `Active (${lastSeenDays}d ago)` : lastSeenDays <= 90 ? `Seen ${lastSeenDays}d ago` : "Not seen in 90d";
+      rows.push({
+        id: item.id,
+        product: targetProd || null,
+        name: targetProd ? targetProd.name : (node?.name || item.id),
+        standCode: targetProd ? code(targetProd) : "",
+        kind: kindLabel,
+        depth: item.depth,
+        affectedColumns,
+        columnSource,
+        owner,
+        status,
+        severity,
+        activity,
+        lastSeenDays
+      });
+    });
+    rows.sort((a, b) => a.depth - b.depth || a.name.localeCompare(b.name));
+    return {rows, maskedCount};
+  }
+
+  function renderImpactTable(p, graph) {
+    const impact = buildImpactAnalysis(p, graph);
+    const blastPort = state.graphBlast ? p.outputPorts.find(pt => pt.id === state.graphBlast) : null;
+    const windowBtns = [30, 90, 395].map(days => `<button type="button" data-graph-window="${days}" aria-pressed="${state.graphWindow === days}">${days}d</button>`).join("");
+    const bodyRows = impact.rows.length
+      ? impact.rows.map(row => {
+          const nameCell = row.product
+            ? `${chip(row.product, "small")} <a href="#/product/${esc(row.product.id)}">${esc(row.name)}</a>`
+            : `<strong>${esc(row.name)}</strong>`;
+          const colsCell = row.affectedColumns.length
+            ? `${row.affectedColumns.slice(0, 6).map(c => `<code>${esc(c)}</code>`).join(", ")}${row.affectedColumns.length > 6 ? ` <span class="quiet">+${row.affectedColumns.length - 6}</span>` : ""}<br><small class="quiet">${row.columnSource === "observed" ? "Column lineage" : row.columnSource === "terms" ? "Shared glossary terms" : "Shared contract columns"}</small>`
+            : `<span class="quiet">Port-level dependency</span>`;
+          const statusClass = row.severity === "critical" ? "critical" : row.severity === "warning" ? "warning" : "success";
+          return `<tr data-impact-row="${esc(row.id)}"><th scope="row">${nameCell}</th><td>${esc(row.kind)}</td><td class="number">${row.depth}</td><td>${colsCell}</td><td>${esc(row.owner)}</td><td><span class="${statusClass}">${esc(row.status)}</span></td><td>${esc(row.activity)}</td></tr>`;
+        }).join("")
+      : `<tr><td colspan="7" class="quiet">No visible downstream dependents within the ${state.graphWindow}-day window${blastPort ? ` for ${esc(blastPort.name)}` : ""}.</td></tr>`;
+    const maskedNote = impact.maskedCount
+      ? `<p class="impact-masked-note" data-impact-masked="${impact.maskedCount}">${icon("lock", true)}<strong>${fmt(impact.maskedCount)} hidden local dependent${impact.maskedCount === 1 ? "" : "s"}</strong> outside your browse scope (names and owners masked).</p>`
+      : "";
+    return `<div class="impact-bar" id="impact-analysis">
+      <div class="impact-controls">
+        <div class="segmented" role="group" aria-label="Activity window">${windowBtns}</div>
+        <span class="quiet">${fmt(impact.rows.length)} visible downstream dependent${impact.rows.length === 1 ? "" : "s"}${blastPort ? ` · blast radius of <strong>${esc(blastPort.name)}</strong>` : ""}${impact.maskedCount ? ` · +${fmt(impact.maskedCount)} masked` : ""}</span>
+        <button type="button" class="export-csv-btn" data-action="export-impact-csv" ${impact.rows.length || impact.maskedCount ? "" : "disabled"}>Export CSV</button>
+      </div>
+      <div class="table-scroll"><table class="impact-table"><thead><tr><th>Dependent</th><th>Kind</th><th class="number">Hop</th><th>Affected columns</th><th>Owner</th><th>Lineage status</th><th>Activity</th></tr></thead><tbody>${bodyRows}</tbody></table></div>
+      ${maskedNote}
+      <p class="panel-note">Downstream impact respects your browse scope and selected blast-radius port. Column attribution uses observed column lineage when available and falls back to shared ODCS column names and glossary terms.</p>
+    </div>`;
+  }
+
   function renderGraphBody(p, fullScreen = false) {
     const graph = graphData(p);
     const up = state.graphDirection !== "downstream";
     const down = state.graphDirection !== "upstream";
     const hasGraphFilter = state.graphHideUnrelated || state.graphClassification.size || state.graphCertification.size || state.graphSelectedNode;
     const shownPorts = state.graphPorts ? (state.graphHideUnrelated && state.graphBlast ? p.outputPorts.filter(port => port.id === state.graphBlast) : p.outputPorts) : [];
-    return `<div class="graph-toolbar"><div class="segmented" role="group" aria-label="Graph direction">${[["upstream", "Upstream only"], ["both", "Both"], ["downstream", "Downstream only"]].map(([value, name]) => `<button data-graph-direction="${value}" aria-pressed="${state.graphDirection === value}">${name}</button>`).join("")}</div><div class="segmented" role="group" aria-label="Graph depth">${[1, 2].map(depth => `<button data-graph-depth="${depth}" aria-pressed="${state.graphDepth === depth}">Depth ${depth}</button>`).join("")}</div><label>Highlight blast radius of port <select id="blast-select"><option value="">None</option>${p.outputPorts.map(port => `<option value="${port.id}" ${state.graphBlast === port.id ? "selected" : ""}>${esc(port.name)} · /${port.suffix}</option>`).join("")}</select></label><button class="filter-chip" data-action="graph-hide-unrelated" aria-pressed="${state.graphHideUnrelated}">Hide unrelated</button>${!fullScreen ? `<a class="graph-full-link" href="#/graph/${p.id}">${icon("expand", true)}Full screen</a>` : ""}</div>
-      <div class="graph-filters" aria-label="Filter graph nodes"><span class="graph-filter-group"><span>Classification:</span>${["public", "internal", "confidential", "restricted"].map(v => `<button class="filter-chip" data-graph-classification="${v}" aria-pressed="${state.graphClassification.has(v)}">${v.charAt(0).toUpperCase() + v.slice(1)}</button>`).join("")}</span><span class="graph-filter-group"><span>Certification:</span>${["gold", "silver", "bronze", "none"].map(v => `<button class="filter-chip" data-graph-certification="${v}" aria-pressed="${state.graphCertification.has(v)}">${v === "none" ? "Uncertified" : v.charAt(0).toUpperCase() + v.slice(1)}</button>`).join("")}</span>${hasGraphFilter ? `<button class="text-button" data-action="graph-clear-filters">Reset graph filters</button>` : ""}</div>
-      <div class="graph-scroll"><div class="graph-canvas" id="graph-canvas"><svg class="graph-edges" aria-hidden="true"></svg><div class="graph-columns"><section class="graph-column"><h3>Upstream</h3>${up ? graph.upstream.length ? graph.upstream.map(item => graphNode(item, "up", graph)).join("") : `<p class="quiet">No upstream product matches the current filters.</p>` : `<p class="quiet">Hidden by the direction filter.</p>`}</section><section class="graph-column center-column"><h3>Product</h3><div class="graph-node family-${p.domain[0]}" data-node="${p.id}">${chip(p)}<strong class="node-name">${esc(p.name)}</strong><span class="node-kind">${ownerName(p)}${isExternal(p) ? ` · ${esc(platformLabel(p.platform))}` : ""} · ${p.publication}</span></div><button data-action="graph-ports" aria-expanded="${state.graphPorts}">${state.graphPorts ? "Hide ports" : "Show ports"}${icon("chevron", true)}</button>${shownPorts.map(port => `<div class="graph-node family-${p.domain[0]}${state.graphBlast === port.id ? " is-selected-port" : ""}" data-node="${p.id}/${port.id}">${portCode(p, port)}<span class="node-name">${esc(port.name)}</span><span class="node-kind">${icon(kinds[port.kind].icon)}${kinds[port.kind].label}</span></div>`).join("")}</section><section class="graph-column"><h3>Downstream</h3>${down ? graph.downstream.length ? graph.downstream.map(item => graphNode(item, "down", graph)).join("") : `<p class="quiet">No downstream node matches the current filters.</p>` : `<p class="quiet">Hidden by the direction filter.</p>`}</section></div></div></div>
+    const viewSwitch = `<div class="segmented" role="group" aria-label="Graph display mode"><button type="button" data-graph-view="visual" aria-pressed="${state.graphView === "visual"}">Visual</button><button type="button" data-graph-view="impact" aria-pressed="${state.graphView === "impact"}">Impact table</button></div>`;
+    const mainView = state.graphView === "impact"
+      ? renderImpactTable(p, graph)
+      : `<div class="graph-scroll"><div class="graph-canvas" id="graph-canvas"><svg class="graph-edges" aria-hidden="true"></svg><div class="graph-columns"><section class="graph-column"><h3>Upstream</h3>${up ? graph.upstream.length ? graph.upstream.map(item => graphNode(item, "up", graph)).join("") : `<p class="quiet">No upstream product matches the current filters.</p>` : `<p class="quiet">Hidden by the direction filter.</p>`}</section><section class="graph-column center-column"><h3>Product</h3><div class="graph-node family-${p.domain[0]}" data-node="${p.id}">${chip(p)}<strong class="node-name">${esc(p.name)}</strong><span class="node-kind">${ownerName(p)}${isExternal(p) ? ` · ${esc(platformLabel(p.platform))}` : ""} · ${p.publication}</span></div><button data-action="graph-ports" aria-expanded="${state.graphPorts}">${state.graphPorts ? "Hide ports" : "Show ports"}${icon("chevron", true)}</button>${shownPorts.map(port => `<div class="graph-node family-${p.domain[0]}${state.graphBlast === port.id ? " is-selected-port" : ""}" data-node="${p.id}/${port.id}">${portCode(p, port)}<span class="node-name">${esc(port.name)}</span><span class="node-kind">${icon(kinds[port.kind].icon)}${kinds[port.kind].label}</span></div>`).join("")}</section><section class="graph-column"><h3>Downstream</h3>${down ? graph.downstream.length ? graph.downstream.map(item => graphNode(item, "down", graph)).join("") : `<p class="quiet">No downstream node matches the current filters.</p>` : `<p class="quiet">Hidden by the direction filter.</p>`}</section></div></div></div>
       <div class="graph-legend"><span><i class="legend-node selected-port"></i>Selected port</span><span><i class="legend-node blast-node"></i>Blast radius node</span><span><i class="legend-edge blast"></i>Blast radius edge</span><span><i class="legend-edge"></i>Declared and observed</span><span><i class="legend-edge dashed"></i>Declared, not seen in 90 days</span><span><i class="legend-edge critical"></i>Observed only · no contract</span><span><i class="legend-edge external"></i>External lineage</span><span><i class="legend-edge dashed"></i>Outside group consumer</span></div><p class="panel-note">Hover a node to highlight its path. Working tables are shown only to the producing team. Hidden dependencies stay masked.</p>`;
+    return `<div class="graph-toolbar">${viewSwitch}<div class="segmented" role="group" aria-label="Graph direction">${[["upstream", "Upstream only"], ["both", "Both"], ["downstream", "Downstream only"]].map(([value, name]) => `<button data-graph-direction="${value}" aria-pressed="${state.graphDirection === value}">${name}</button>`).join("")}</div><div class="segmented" role="group" aria-label="Graph depth">${[1, 2].map(depth => `<button data-graph-depth="${depth}" aria-pressed="${state.graphDepth === depth}">Depth ${depth}</button>`).join("")}</div><label>Highlight blast radius of port <select id="blast-select"><option value="">None</option>${p.outputPorts.map(port => `<option value="${port.id}" ${state.graphBlast === port.id ? "selected" : ""}>${esc(port.name)} · /${port.suffix}</option>`).join("")}</select></label><button class="filter-chip" data-action="graph-hide-unrelated" aria-pressed="${state.graphHideUnrelated}">Hide unrelated</button>${!fullScreen ? `<a class="graph-full-link" href="#/graph/${p.id}">${icon("expand", true)}Full screen</a>` : ""}</div>
+      <div class="graph-filters" aria-label="Filter graph nodes"><span class="graph-filter-group"><span>Classification:</span>${["public", "internal", "confidential", "restricted"].map(v => `<button class="filter-chip" data-graph-classification="${v}" aria-pressed="${state.graphClassification.has(v)}">${v.charAt(0).toUpperCase() + v.slice(1)}</button>`).join("")}</span><span class="graph-filter-group"><span>Certification:</span>${["gold", "silver", "bronze", "none"].map(v => `<button class="filter-chip" data-graph-certification="${v}" aria-pressed="${state.graphCertification.has(v)}">${v === "none" ? "Uncertified" : v.charAt(0).toUpperCase() + v.slice(1)}</button>`).join("")}</span>${hasGraphFilter ? `<button class="text-button" data-action="graph-clear-filters">Reset graph filters</button>` : ""}</div>
+      ${mainView}`;
   }
 
   function renderGraph(id) {
@@ -2057,8 +2236,8 @@
     main.innerHTML = `<div class="page-heading"><div><h1>Governance</h1><p>Published policies, product scores and the limits of the regional registry.</p></div><span class="quiet">Snapshot · 10:42</span></div>
     <section class="section"><h2>Group publication policies</h2><div class="table-scroll"><table><thead><tr><th>Policy</th><th>Title</th><th>Kind</th><th class="number">Products checked</th><th class="number">Passing</th><th class="number">Failing</th></tr></thead><tbody>${data.policies.map(policy => `<tr><th scope="row"><code>${policy.id}</code><br><small>Group policy</small></th><td>${esc(policy.title)}</td><td>${policy.kind}</td><td class="number">${policy.checked}</td><td class="number success">${policy.passing}</td><td class="number">${policy.failing ? `<button class="text-button critical policy-link" data-policy="${policy.id}" aria-label="Show ${policy.failing} products failing ${policy.id}">${policy.failing} · View products</button>` : "0"}</td></tr>`).join("")}</tbody></table></div></section>
     <div class="registry-lower"><section><h2>Scores by BU</h2><table><thead><tr>${sortHead("name", "BU")}${sortHead("maturity", "Maturity score / 100")}${sortHead("dq", "Quality index / 100")}${sortHead("count", "Global products")}</tr></thead><tbody>${rows.map(bu => `<tr><th scope="row">${bu.name}</th><td class="number">${bu.maturity}</td><td class="number">${bu.dq}</td><td class="number">${bu.count}</td></tr>`).join("")}</tbody></table><p class="panel-note">Mean score across global products · registry snapshot, 10:42.</p></section><section><h2>Platform budget</h2>${budgets()}${regionNote(true)}</section></div>
-    <section class="section" id="governance-coverage"><h2>Coverage and demand<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><p class="panel-note">${state.viewRole === "gdo" ? "" : "Details for your BUs: BU A and BU C. Group totals are counts only."} The Data Office sees every BU.</p><div class="registry-lower"><section><h3>Working catalogs vs products by BU</h3><div class="table-scroll"><table><thead><tr><th>BU</th><th class="number">Working</th><th class="number">In products</th><th class="number">Coverage</th></tr></thead><tbody>${coverageRows}</tbody><tfoot><tr><th scope="row">Group total</th><td class="number">${fmt(groupWorking)}</td><td class="number">${fmt(groupProducts)}</td><td class="number">${Math.round(groupProducts / (groupWorking + groupProducts) * 100)}%</td></tr></tfoot></table></div></section><div class="demand-stack"><section><h3>Business terms without a product (${cov.uncovered_terms.total})</h3><div class="table-scroll"><table><thead><tr><th>Term</th><th>Domain</th></tr></thead><tbody>${cov.uncovered_terms.top.map(item => `<tr><td>${esc(item.term)}<br><small><code>${esc(item.code)}</code></small></td><td>${hallChip(item.domain)} ${esc(domains[item.domain].name.replace(/ Management$/, ""))}</td></tr>`).join("")}</tbody></table></div></section><section><h3>Searches with no result (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Query</th><th class="number">Searches</th></tr></thead><tbody>${cov.zero_result_searches.map(item => `<tr><td>${esc(item.query)}</td><td class="number">${fmt(item.count)}</td></tr>`).join("")}</tbody></table></div></section></div></div><section class="platforms-block" id="governance-term-bindings"><div class="term-lookup-head"><h3>Business term bindings (reverse lookup)</h3><div class="term-lookup-controls"><label class="sr-only" for="term-lookup-input">Filter business terms</label><input type="search" id="term-lookup-input" placeholder="Filter by term ID or name" value="${esc(state.termLookupQuery)}" autocomplete="off"><span class="quiet" id="term-lookup-count">${fmt(matchedTermCount)} of ${fmt(visibleTerms.length)} bound terms</span></div></div><div class="table-scroll"><table><thead><tr><th>Business term</th><th class="number">Products</th><th class="number">Columns</th><th>Bindings</th></tr></thead><tbody id="governance-term-bindings-body">${termBindingsRows}</tbody></table></div><p class="panel-note">Indexed from ODCS column <code>authoritativeDefinitions</code> across products visible to you. Select a binding to open and highlight that column in its contract.</p></section><section class="platforms-block" id="governance-repositories"><h3>Repositories</h3><div class="table-scroll"><table class="repository-table"><thead><tr><th>Repository</th><th>BU</th><th class="number">Products</th><th>Head commit</th><th>Last sync</th><th>How it arrived</th></tr></thead><tbody>${repositoryRows}</tbody></table></div><p class="panel-note">Release jobs push merged specs, contracts and CI results. Nightly reconciliation pulls missed changes from Git.</p></section><section class="platforms-block" id="governance-platforms"><h3>Platforms</h3><div class="table-scroll"><table><thead><tr><th>Platform</th><th class="number">Products</th><th class="number">Ports</th><th class="number">Contracts with a server</th><th class="number">Tested in last 7 days</th><th class="number">Failing tests</th></tr></thead><tbody>${platformRows}</tbody><tfoot><tr><th scope="row">Total</th><td class="number">${fmt(platformTotals.products)}</td><td class="number">${fmt(platformTotals.ports)}</td><td class="number">${fmt(platformTotals.withServer)}</td><td class="number">${fmt(platformTotals.tested7d)}</td><td class="number${platformTotals.failing ? " critical" : ""}">${fmt(platformTotals.failing)}</td></tr></tfoot></table></div><p class="panel-note">Group-wide counts across registered output ports. Tested in last 7 days counts ports checked since 2026-11-23 (snapshot 2026-11-30).</p></section><section class="unmanaged-block"><h3>Top unmanaged tables by reads (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Table</th><th>BU</th><th>Hall</th><th class="number">Reads · 30d</th></tr></thead><tbody>${unmanaged.map(item => `<tr><td><code>${identifier(item.table)}</code></td><td>${bus[item.bu].name}</td><td>${hallChip(item.domain)}</td><td class="number">${fmt(item.reads_30d)}</td></tr>`).join("")}</tbody></table></div><p class="panel-note">Read counts only from system tables; no person is shown. Group total: ${cov.unmanaged_tables.length} top unmanaged tables · ${fmt(cov.unmanaged_tables.reduce((sum, item) => sum + item.reads_30d, 0))} reads in 30 days.</p></section></section>
-    <section class="section" id="governance-analyses"><h2>Analyses<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><div class="table-scroll"><table><thead><tr><th>Analysis</th><th>Scope</th><th>Last run</th><th class="number">${state.viewRole === "gdo" ? "Visible findings" : "Your BUs"}</th><th class="number">Group total</th><th>Details</th></tr></thead><tbody>${analysisRows}</tbody></table></div><p class="panel-note">Run as Lakeflow Jobs or Genie over <code>group_registry</code> and system tables.</p></section>
+    <section class="section" id="governance-coverage"><div class="section-head-bar"><h2>Coverage and demand<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><button type="button" class="export-csv-btn" data-action="export-coverage-csv">Export CSV</button></div><p class="panel-note">${state.viewRole === "gdo" ? "" : "Details for your BUs: BU A and BU C. Group totals are counts only."} The Data Office sees every BU.</p><div class="registry-lower"><section><h3>Working catalogs vs products by BU</h3><div class="table-scroll"><table><thead><tr><th>BU</th><th class="number">Working</th><th class="number">In products</th><th class="number">Coverage</th></tr></thead><tbody>${coverageRows}</tbody><tfoot><tr><th scope="row">Group total</th><td class="number">${fmt(groupWorking)}</td><td class="number">${fmt(groupProducts)}</td><td class="number">${Math.round(groupProducts / (groupWorking + groupProducts) * 100)}%</td></tr></tfoot></table></div></section><div class="demand-stack"><section><h3>Business terms without a product (${cov.uncovered_terms.total})</h3><div class="table-scroll"><table><thead><tr><th>Term</th><th>Domain</th></tr></thead><tbody>${cov.uncovered_terms.top.map(item => `<tr><td>${esc(item.term)}<br><small><code>${esc(item.code)}</code></small></td><td>${hallChip(item.domain)} ${esc(domains[item.domain].name.replace(/ Management$/, ""))}</td></tr>`).join("")}</tbody></table></div></section><section><h3>Searches with no result (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Query</th><th class="number">Searches</th></tr></thead><tbody>${cov.zero_result_searches.map(item => `<tr><td>${esc(item.query)}</td><td class="number">${fmt(item.count)}</td></tr>`).join("")}</tbody></table></div></section></div></div><section class="platforms-block" id="governance-term-bindings"><div class="term-lookup-head"><h3>Business term bindings (reverse lookup)</h3><div class="term-lookup-controls"><label class="sr-only" for="term-lookup-input">Filter business terms</label><input type="search" id="term-lookup-input" placeholder="Filter by term ID or name" value="${esc(state.termLookupQuery)}" autocomplete="off"><span class="quiet" id="term-lookup-count">${fmt(matchedTermCount)} of ${fmt(visibleTerms.length)} bound terms</span></div></div><div class="table-scroll"><table><thead><tr><th>Business term</th><th class="number">Products</th><th class="number">Columns</th><th>Bindings</th></tr></thead><tbody id="governance-term-bindings-body">${termBindingsRows}</tbody></table></div><p class="panel-note">Indexed from ODCS column <code>authoritativeDefinitions</code> across products visible to you. Select a binding to open and highlight that column in its contract.</p></section><section class="platforms-block" id="governance-repositories"><h3>Repositories</h3><div class="table-scroll"><table class="repository-table"><thead><tr><th>Repository</th><th>BU</th><th class="number">Products</th><th>Head commit</th><th>Last sync</th><th>How it arrived</th></tr></thead><tbody>${repositoryRows}</tbody></table></div><p class="panel-note">Release jobs push merged specs, contracts and CI results. Nightly reconciliation pulls missed changes from Git.</p></section><section class="platforms-block" id="governance-platforms"><h3>Platforms</h3><div class="table-scroll"><table><thead><tr><th>Platform</th><th class="number">Products</th><th class="number">Ports</th><th class="number">Contracts with a server</th><th class="number">Tested in last 7 days</th><th class="number">Failing tests</th></tr></thead><tbody>${platformRows}</tbody><tfoot><tr><th scope="row">Total</th><td class="number">${fmt(platformTotals.products)}</td><td class="number">${fmt(platformTotals.ports)}</td><td class="number">${fmt(platformTotals.withServer)}</td><td class="number">${fmt(platformTotals.tested7d)}</td><td class="number${platformTotals.failing ? " critical" : ""}">${fmt(platformTotals.failing)}</td></tr></tfoot></table></div><p class="panel-note">Group-wide counts across registered output ports. Tested in last 7 days counts ports checked since 2026-11-23 (snapshot 2026-11-30).</p></section><section class="unmanaged-block"><h3>Top unmanaged tables by reads (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Table</th><th>BU</th><th>Hall</th><th class="number">Reads · 30d</th></tr></thead><tbody>${unmanaged.map(item => `<tr><td><code>${identifier(item.table)}</code></td><td>${bus[item.bu].name}</td><td>${hallChip(item.domain)}</td><td class="number">${fmt(item.reads_30d)}</td></tr>`).join("")}</tbody></table></div><p class="panel-note">Read counts only from system tables; no person is shown. Group total: ${cov.unmanaged_tables.length} top unmanaged tables · ${fmt(cov.unmanaged_tables.reduce((sum, item) => sum + item.reads_30d, 0))} reads in 30 days.</p></section></section>
+    <section class="section" id="governance-analyses"><div class="section-head-bar"><h2>Analyses<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><button type="button" class="export-csv-btn" data-action="export-analyses-csv">Export CSV</button></div><div class="table-scroll"><table><thead><tr><th>Analysis</th><th>Scope</th><th>Last run</th><th class="number">${state.viewRole === "gdo" ? "Visible findings" : "Your BUs"}</th><th class="number">Group total</th><th>Details</th></tr></thead><tbody>${analysisRows}</tbody></table></div><p class="panel-note">Run as Lakeflow Jobs or Genie over <code>group_registry</code> and system tables.</p></section>
     <section class="section" id="governance-audit">${renderGovernanceAudit()}</section>
     <section class="dashboard-embed" aria-label="AI/BI dashboard placeholder"><h2>AI/BI dashboard: group registry</h2><p class="quiet">Embedded from Databricks in the app</p><div class="dashboard-schematic" aria-hidden="true"><div class="schematic-bars">${[35, 59, 45, 80, 68, 91, 73].map(height => `<span style="height:${height}%"></span>`).join("")}</div><div class="schematic-table"><span></span><span></span><span></span><span></span></div></div><p class="panel-note">Placeholder schematic. This offline prototype does not load an embedded dashboard.</p></section>`;
   }
@@ -2159,12 +2338,19 @@
     const rowsHtml = kpis.items.map(item => {
       const series = state.kpiRegion === "All" ? item.group_series : (item.by_region?.[state.kpiRegion] || item.group_series);
       const current = series[series.length - 1];
-      const delta4w = Number((current - series[series.length - 5]).toFixed(1));
+      const delta4w = Number((current - series[Math.max(0, series.length - 5)]).toFixed(1));
       const good = lowerBetter.has(item.id) ? delta4w < 0 : delta4w > 0;
       const bad = lowerBetter.has(item.id) ? delta4w > 0 : delta4w < 0;
       const deltaClass = good ? "is-pos" : bad ? "is-neg" : "";
       const selected = state.selectedKpi === item.id;
-      return `<tr data-kpi-row="${esc(item.id)}" class="${selected ? "is-selected" : ""}" aria-selected="${selected}"><th scope="row"><button type="button" class="kpi-row-btn" data-kpi-select="${esc(item.id)}" aria-pressed="${selected}">${esc(item.name)}</button>${item.note ? `<span class="kpi-note">${esc(item.note)}</span>` : ""}</th><td>${esc(item.definition)}</td><td class="kpi-num">${esc(formatKpiVal(current, item.unit))}</td><td class="kpi-delta ${deltaClass}">${esc(formatKpiDelta(delta4w, item.unit))}</td><td>${renderWeeklyChart(series, {unit: item.unit, compact: true, weeks: kpis.weeks, ariaLabel: `${item.name}: 12-week trend`})}</td><td><span class="quiet">${esc(item.source)}</span></td></tr>`;
+      let targetHtml = "";
+      if (item.target !== undefined && item.target !== null) {
+        const op = item.target_operator || (lowerBetter.has(item.id) ? "<=" : ">=");
+        const met = op === "<=" ? current <= item.target : current >= item.target;
+        const label = item.target_label || `Target ${op === "<=" ? "≤" : "≥"} ${formatKpiVal(item.target, item.unit)}`;
+        targetHtml = `<span class="kpi-target-badge ${met ? "is-met" : "is-below"}" data-kpi-target="${esc(item.id)}">${icon(met ? "check" : "alert", true)}${esc(label)}</span>`;
+      }
+      return `<tr data-kpi-row="${esc(item.id)}" class="${selected ? "is-selected" : ""}" aria-selected="${selected}"><th scope="row"><button type="button" class="kpi-row-btn" data-kpi-select="${esc(item.id)}" aria-pressed="${selected}">${esc(item.name)}</button>${item.note ? `<span class="kpi-note">${esc(item.note)}</span>` : ""}</th><td>${esc(item.definition)}</td><td class="kpi-num">${esc(formatKpiVal(current, item.unit))}${targetHtml}</td><td class="kpi-delta ${deltaClass}">${esc(formatKpiDelta(delta4w, item.unit))}</td><td>${renderWeeklyChart(series, {unit: item.unit, compact: true, weeks: kpis.weeks, ariaLabel: `${item.name}: 12-week trend`})}</td><td><span class="quiet">${esc(item.source)}</span></td></tr>`;
     }).join("");
 
     let buSplitHtml = `<section class="kpi-bu-section" id="kpi-by-bu"><p class="quiet">Select a KPI row above to inspect its split by BU, grouped by region.</p></section>`;
@@ -2190,7 +2376,7 @@
     }
 
     main.innerHTML = `<div class="page-heading"><div><h1>Marketplace KPIs</h1><p>Weekly governance indicators across BUs, regions and domains.</p></div><span class="quiet">12 weeks ending ${shortWeek(kpis.weeks[kpis.weeks.length - 1])} 2026</span></div>
-    <p class="summary-line">From the metric view of the product <a id="kpi-source-link" href="#/product/${esc(kpis.product_id)}">Marketplace KPIs</a>. Definitions live in its contract.<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p>
+    <p class="summary-line">From the metric view of the product <a id="kpi-source-link" href="#/product/${esc(kpis.product_id)}">Marketplace KPIs</a>. Definitions live in its contract.${kpis.is_live ? `<span class="live-mark" data-kpi-live>Live registry</span>` : `<span class="sample-mark" title="Invented figures for the prototype">Sample data</span>`}</p>
     <div class="kpi-toolbar"><div class="segmented" id="kpi-region-filter" role="group" aria-label="Filter KPIs by region">${regions.map(reg => `<button type="button" data-kpi-region="${esc(reg)}" aria-pressed="${state.kpiRegion === reg}">${reg === "All" ? "All regions" : esc(reg)}</button>`).join("")}</div><span class="quiet">${esc(scopeNote)}</span></div>
     <div class="table-scroll"><table class="kpi-table" id="kpi-table"><caption class="sr-only">Eight marketplace KPIs over the last 12 weeks</caption><thead><tr><th scope="col">KPI</th><th scope="col">Definition</th><th scope="col" class="number">Current</th><th scope="col" class="number">vs 4 weeks</th><th scope="col">Last 12 weeks</th><th scope="col">Source</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
     ${buSplitHtml}`;
@@ -3634,6 +3820,8 @@
     if (target.hasAttribute("data-analysis")) { const id = target.dataset.analysis; if (state.expandedAnalyses.has(id)) state.expandedAnalyses.delete(id); else state.expandedAnalyses.add(id); renderGovernance(); document.querySelector(`[data-analysis="${id}"]`)?.focus(); return; }
     if (target.hasAttribute("data-task-kind")) { state.taskKind = target.dataset.taskKind; renderTasks(); document.querySelector(`[data-task-kind="${state.taskKind}"]`)?.focus(); return; }
     if (target.hasAttribute("data-task-tab")) { state.pendingTab = target.dataset.taskTab; return; }
+    if (target.hasAttribute("data-graph-view")) { state.graphView = target.dataset.graphView === "impact" ? "impact" : "visual"; rerenderGraph(); document.querySelector(`[data-graph-view="${state.graphView}"]`)?.focus(); return; }
+    if (target.hasAttribute("data-graph-window")) { state.graphWindow = Number(target.dataset.graphWindow) || 90; rerenderGraph(); document.querySelector(`[data-graph-window="${state.graphWindow}"]`)?.focus(); return; }
     if (target.hasAttribute("data-graph-direction")) { state.graphDirection = target.dataset.graphDirection; rerenderGraph(); return; }
     if (target.hasAttribute("data-graph-depth")) { state.graphDepth = Number(target.dataset.graphDepth); rerenderGraph(); return; }
     if (target.hasAttribute("data-graph-classification")) { const value = target.dataset.graphClassification; if (state.graphClassification.has(value)) state.graphClassification.delete(value); else state.graphClassification.add(value); rerenderGraph(); document.querySelector(`[data-graph-classification="${value}"]`)?.focus(); return; }
@@ -3688,6 +3876,50 @@
       case "graph-ports": state.graphPorts = !state.graphPorts; rerenderGraph(); break;
       case "graph-hide-unrelated": state.graphHideUnrelated = !state.graphHideUnrelated; rerenderGraph(); document.querySelector('[data-action="graph-hide-unrelated"]')?.focus(); break;
       case "graph-clear-filters": state.graphHideUnrelated = false; state.graphSelectedNode = ""; state.graphClassification.clear(); state.graphCertification.clear(); rerenderGraph(); break;
+      case "export-impact-csv": {
+        const p = currentProduct();
+        if (!p) break;
+        const impact = buildImpactAnalysis(p, graphData(p));
+        const csvRows = impact.rows.map(r => [
+          r.standCode, r.name, r.kind, r.depth,
+          r.affectedColumns.length ? r.affectedColumns.join("; ") : "Port-level",
+          r.owner, r.status, r.activity
+        ]);
+        if (impact.maskedCount) {
+          csvRows.push(["", `${impact.maskedCount} hidden local dependent(s) (names masked)`, "Restricted", "", "", "Restricted", "Outside browse scope", ""]);
+        }
+        downloadCsv(`${p.id}-impact-${state.graphWindow}d.csv`,
+          ["Stand code", "Dependent", "Kind", "Hop", "Affected columns", "Owner", "Lineage status", "Activity"], csvRows);
+        break;
+      }
+      case "export-directory-csv": {
+        const found = filteredProducts(scopedProducts());
+        if (state.directoryMode === "columns") {
+          const cols = matchingColumns(found);
+          downloadCsv(`marketplace-columns-${state.scope.toLowerCase()}.csv`,
+            ["Column", "Business name", "Type", "Semantic type", "Classification", "Product stand", "Product", "Port", "Terms", "Quality"],
+            cols.map(c => [c.name, c.businessName, c.logicalType, c.semanticType, c.classification, code(c.product), c.product.name, c.port.name, c.terms.map(t => t.id).join("; "), c.quality || ""]));
+        } else {
+          downloadCsv(`marketplace-products-${state.scope.toLowerCase()}.csv`,
+            ["Stand code", "Product ID", "Name", "Domain", "Owner", "Type", "Platform", "Certification", "Status", "SLA"],
+            found.map(p => [code(p), p.id, p.name, p.domain, ownerName(p), typeNames[p.type] || p.type, platformLabel(p.platform), p.certification, p.status, p.health.sla]));
+        }
+        break;
+      }
+      case "export-coverage-csv": {
+        const covRows = data.coverage.by_bu.filter(row => governanceBu(row.bu)).map(row => {
+          const total = row.working_tables + row.product_tables;
+          const pct = total ? Math.round(row.product_tables / total * 100) : 0;
+          return [bus[row.bu]?.name || row.bu, row.working_tables, row.product_tables, `${pct}%`];
+        });
+        downloadCsv("governance-coverage.csv", ["BU", "Working tables", "In products", "Coverage"], covRows);
+        break;
+      }
+      case "export-analyses-csv": {
+        const aRows = data.analyses.map(a => [a.id, a.name, a.scope, a.last_run, a.findings.filter(f => governanceBu(f.bu)).length, a.findings.length]);
+        downloadCsv("governance-analyses.csv", ["ID", "Analysis", "Scope", "Last run", "Visible findings", "Group total"], aRows);
+        break;
+      }
       case "delete-data-ask": state.confirmingDelete = true; renderAbout(); document.querySelector('[data-action="delete-data-confirm"]')?.focus(); break;
       case "delete-data-cancel": state.confirmingDelete = false; renderAbout(); document.querySelector('[data-action="delete-data-ask"]')?.focus(); break;
       case "delete-data-confirm": deleteAllAppData(); break;

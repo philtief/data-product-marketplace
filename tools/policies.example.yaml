@@ -1,0 +1,64 @@
+# Declarative Policy-as-Code rules for Data Product certification tiers.
+# Used by `tools/policy_linter.py --policies tools/policies.example.yaml`.
+version: "1.0"
+rules:
+  - id: GP-01
+    title: Owner team declared
+    tier: all
+    severity: error
+    check: require_owner_team
+    hint: Declare team.name in odps.yaml.
+
+  - id: GP-02
+    title: Restricted data cannot allow outbound sharing
+    tier: all
+    severity: error
+    check: disallow_outbound_for_restricted
+    hint: Set outboundAllowed to false on any port containing restricted columns.
+
+  - id: GP-03
+    title: Bronze tier requires support channel and limitations
+    tier: bronze
+    severity: error
+    check: require_support_and_limitations
+    hint: Declare support[] and description.limitations in odps.yaml.
+
+  - id: GP-04
+    title: Silver tier requires >= 80% column descriptions and a steward
+    tier: silver
+    severity: error
+    check: min_description_coverage_pct
+    threshold: 80
+    require_steward: true
+    hint: Document at least 80% of schema columns and assign a steward in team.members.
+
+  - id: GP-05
+    title: Gold tier requires >= 95% column descriptions
+    tier: gold
+    severity: error
+    check: min_description_coverage_pct
+    threshold: 95
+    hint: Add descriptions to at least 95% of columns across output ports.
+
+  - id: GP-06
+    title: Gold tier requires effective SLA on every output port
+    tier: gold
+    severity: error
+    check: require_sla
+    hint: Declare slaProperties on each port or via contractDefaults in odps.yaml / domain-defaults.yaml.
+
+  - id: GP-07
+    title: Gold tier requires at least one quality rule per output port
+    tier: gold
+    severity: error
+    check: min_quality_rules_per_port
+    threshold: 1
+    hint: Add at least one ODCS quality rule to every output port contract.
+
+  - id: GP-08
+    title: Gold tier requires glossary term bindings
+    tier: gold
+    severity: error
+    check: min_glossary_bindings
+    threshold: 1
+    hint: Link at least one column to a glossary term via authoritativeDefinitions.

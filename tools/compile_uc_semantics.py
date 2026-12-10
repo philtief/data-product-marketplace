@@ -23,6 +23,11 @@ from typing import Any
 
 import yaml
 
+try:
+    from policy_linter import load_domain_defaults, resolve_effective_contract
+except ImportError:  # pragma: no cover
+    from tools.policy_linter import load_domain_defaults, resolve_effective_contract
+
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,127}$")
 MAX_COMMENT_LEN = 1024
 MAX_TAG_VAL_LEN = 255
@@ -343,6 +348,7 @@ def compile_repository(
     result = CompilationResult()
     ontology_products: list[dict[str, Any]] = []
     glossary_index: dict[str, dict[str, Any]] = {}
+    domain_defaults_map = load_domain_defaults(root)
 
     odps_files = sorted(
         p for p in root.rglob("odps.yaml")
@@ -398,12 +404,14 @@ def compile_repository(
             port_id = str(port.get("id") or "").strip()
             p_props = _custom_props(port)
             contract_id = str(port.get("contractId") or port_id)
-            doc = contracts.get(contract_id) or contracts.get(port_id)
-            if doc is None:
+            raw_doc = contracts.get(contract_id) or contracts.get(port_id)
+            if raw_doc is None:
                 result.validation_errors.append(
                     f"{product_id}/{port_id}: missing ODCS contract '{contract_id}' in {product_dir / 'contracts'}"
                 )
                 continue
+            dom_defaults = domain_defaults_map.get(str(spec.get("domain") or "").strip()) or domain_defaults_map.get("*")
+            doc, inherited_from = resolve_effective_contract(spec, port, raw_doc, dom_defaults)
 
             server = next(iter(doc.get("servers") or []), {})
             platform = str(p_props.get("platform") or server.get("type") or "databricks").strip().lower()
@@ -541,6 +549,7 @@ def compile_repository(
                 "columns": ontology_columns,
                 "relationships": first_schema.get("relationships") or doc.get("relationships") or [],
                 "context": doc.get("context") or {},
+                **({"inherited_from": inherited_from} if inherited_from else {}),
             })
 
         if ontology_ports:
