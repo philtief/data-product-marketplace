@@ -6,7 +6,7 @@ The FastAPI server serves the prototype from `static/` and persists per-user app
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/mcp` (`/mcp/`) | Stateless Streamable HTTP MCP endpoint exposing 13 tools (9 reads, `get_write_status`, 3 human-gated writes), with server instructions and `Accept` header normalization for Unity Gateway HTTP proxies. |
+| `POST` | `/mcp` (`/mcp/`) | Stateless Streamable HTTP MCP endpoint exposing 16 tools (12 reads, `get_write_status`, 3 human-gated writes), with server instructions and `Accept` header normalization for Unity Gateway HTTP proxies. |
 | `GET` | `/api/context-pack/{product_id}/{port_id}` | Returns the output port's context pack as compact JSON, with `Cache-Control: no-store`. |
 | `GET` | `/api/agent-writes` | Returns visible approved writes and the caller's own pending/rejected writes, with `can_hide` and `owner_triage` flags. |
 | `POST` | `/api/agent-writes/{write_id}/approve` | Approves a pending write created on behalf of the caller (only `on_behalf_of` may decide). |
@@ -61,11 +61,12 @@ The script configures the app's `sql` user scope and `sql-warehouse` resource wi
 
 `/mcp` (and `/mcp/`) serves stateless Streamable HTTP through the official Python MCP SDK, pinned to `mcp==2.3.0`. On `initialize`, the server returns `instructions` telling agents to inspect published contracts (`search_products`, `get_context_pack`) before querying SQL. An outermost ASGI middleware accepts `/mcp/` trailing slashes and normalizes `Accept` headers for Unity Gateway HTTP proxies.
 
-It exposes 13 tools (nine reads, one status lookup and three human-gated writes):
+It exposes 16 tools (twelve reads, one status lookup and three human-gated writes):
 
 | Tool | Kind | Arguments | Returns / behaviour |
 | --- | --- | --- | --- |
 | `search_products` | Read | `query`, optional `domain`, `business_unit`, `platform`, `limit` | Matching visible product metadata (`limit` defaults to 20, 1 to 100). |
+| `search_columns` | Read | `query`, optional `domain`, `business_unit`, `semantic_type`, `classification`, `limit` | Matching visible output port columns by name, business name, synonyms, formula, description or glossary term. |
 | `get_product` | Read | `product_id` | The published spec and registry metadata. |
 | `get_port_contract` | Read | `product_id`, `port_id` | That output port's contract and latest registry results. |
 | `get_context_pack` | Read | `product_id`, `port_id` | Compact 16 KiB context pack (schema, formulas, quality, SLA, sample query, sources). |
@@ -74,6 +75,8 @@ It exposes 13 tools (nine reads, one status lookup and three human-gated writes)
 | `get_access_path` | Read | `product_id`, `port_id` | Request mode, destination, contract version, location and required requester fields. |
 | `list_domains` | Read | None | The published domain taxonomy. |
 | `list_terms` | Read | Optional `query` | Authoritative term links from visible products and output contracts. |
+| `get_term_context` | Read | `term_query`, optional `limit` | Reverse lookup from glossary term ID, name or URL to all visible bound products, ports, columns, formulas and quality status (within 16 KiB). |
+| `root_cause_analysis` | Read | `product_id`, optional `port_id`, `max_depth` | Upstream lineage, contract failures, SLA breaches, BU part conformance and approved data issues, masking invisible upstream products (within 16 KiB). |
 | `get_write_status` | Read | `write_id` | Status and details of a write proposed on behalf of the signed-in caller. |
 | `post_feedback` | Write (gated) | `product_id`, `kind` (`feedback`, `usage_note`, `question`), `message`, optional `port_id`, `client_name` | Creates a `pending` note for the signed-in person to approve in My tasks (`#/tasks`). |
 | `report_data_issue` | Write (gated) | `product_id`, `port_id`, `summary`, optional `rule_id`, `sample_evidence`, `client_name` | Creates a `pending` port issue for owner triage. Rejects email addresses and credentials in `sample_evidence`. |
@@ -84,7 +87,7 @@ It exposes 13 tools (nine reads, one status lookup and three human-gated writes)
 - **No separate agent registry.** Every MCP call runs on behalf of the signed-in caller (`X-Forwarded-User` for authorization, `X-Forwarded-Email` for display attribution in `on_behalf_of_label`, optional `client_name` in `source_client`).
 - **Human approval gate.** All write tools only insert a `pending` row into `marketplace.agent_writes` (Lakebase Postgres with `SELECT ... FOR UPDATE` row locking, or memory locally). Only the named `on_behalf_of` person may approve or reject in My tasks (`#/tasks`). Product owners can triage approved issues and hide approved feedback.
 - **Rate limits.** Per-caller defaults are 60 calls/minute (`MKT_AGENT_RPM`) and 50 writes/day (`MKT_AGENT_WRITES_PER_DAY`).
-- **Unity Gateway MCP Service (Genie One / AI Playground).** Register `/mcp` behind a Unity Catalog HTTP connection and a Unity Gateway MCP Service (`<catalog>.<schema>.marketplace_mcp`). When using a shared M2M connection, set `include_tool_selectors` to the nine read-only tools so Unity Gateway blocks write tools (`-32003`); use direct OBO or U2M per-user auth when write approvals are needed.
+- **Unity Gateway MCP Service (Genie One / AI Playground).** Register `/mcp` behind a Unity Catalog HTTP connection and a Unity Gateway MCP Service (`<catalog>.<schema>.marketplace_mcp`). When using a shared M2M connection, set `include_tool_selectors` to the twelve read-only tools so Unity Gateway blocks write tools (`-32003`); use direct OBO or U2M per-user auth when write approvals are needed.
 
 Tools never execute arbitrary SQL, send access requests or grant privileges. Product descriptions remain data fields; they never become tool descriptions or executable instructions. Unknown products, output ports and contracts return tool errors; searches with no matches return empty lists.
 

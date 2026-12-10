@@ -48,7 +48,7 @@ async function checkAgentFeatures(page, visit, noOverflow) {
   await page.getByRole("tab", { name: "Ports and contracts", exact: true }).click();
   const sections = page.locator("[data-agent-port]");
   assert.equal(await sections.count(), 4, "Each output port shows what agents receive.");
-  const names = ["search_products", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms"];
+  const names = ["search_products", "search_columns", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms", "get_term_context", "root_cause_analysis"];
   for (const section of await sections.all()) {
     assert(await section.getByRole("heading", { name: "For agents", exact: true }).isVisible());
     for (const name of names) assert((await section.locator(".agent-tools").innerText()).includes(name));
@@ -2678,6 +2678,40 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await checkTask15Features(browser, page, visit, noOverflow, file, errors, external);
     await checkTask14Features(page, visit, panel, noOverflow);
 
+    // First-class column search + glossary term reverse-lookup.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await visit("find");
+    if (await page.locator('[data-action="clear-filters"]').count()) await page.locator('[data-action="clear-filters"]').click();
+    await selectScope("Group");
+    await page.locator('[data-directory-mode="columns"]').click();
+    assert.equal(await page.locator('[data-directory-mode="columns"]').getAttribute("aria-pressed"), "true");
+    await page.locator("#global-search").fill("notification_id");
+    await page.waitForFunction(() => document.querySelectorAll("#directory-list [data-column-row]").length > 0);
+    assert((await page.locator("#result-count").innerText()).includes("column"));
+    await noOverflow("Column search desktop");
+    await page.screenshot({ path: path.join(artifactDir, "column-search.png") });
+    await page.locator('[data-column-row="motor_claims_notification/notifications/notification_id"] a').click();
+    await page.waitForFunction(() => document.querySelector('[data-contract-port="notifications"] [data-contract-column="notification_id"].is-highlighted-column'));
+    await noOverflow("Highlighted contract column");
+    await page.screenshot({ path: path.join(artifactDir, "column-highlight.png") });
+
+    // Governance business term reverse-lookup.
+    await visit("governance");
+    await page.locator("#term-lookup-input").fill("TERM-CLM-0012");
+    await page.waitForFunction(() => document.querySelectorAll('#governance-term-bindings-body [data-term-row="TERM-CLM-0012"]').length === 1);
+    await page.locator('[data-expand-term="TERM-CLM-0012"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-term-panel="TERM-CLM-0012"] .term-binding-list li').length > 0);
+    await page.locator("#governance-term-bindings").scrollIntoViewIfNeeded();
+    await noOverflow("Governance term reverse lookup desktop");
+    await page.screenshot({ path: path.join(artifactDir, "term-reverse-lookup.png") });
+    await page.locator('[data-term-panel="TERM-CLM-0012"] a[data-jump-column]').first().click();
+    await page.waitForFunction(() => document.querySelector(".contract-table tr.is-highlighted-column"));
+
+    // Reset to Products mode and clear search before continuing mobile Find checks.
+    await visit("find");
+    await page.locator('[data-directory-mode="products"]').click();
+    await page.locator("#global-search").fill("");
+
     await visit("find");
     if (await page.locator('[data-action="clear-filters"]').count()) await page.locator('[data-action="clear-filters"]').click();
     await selectScope("Group");
@@ -3002,7 +3036,7 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
     fs.writeFileSync(path.join(root, "MANIFEST.json"), JSON.stringify(canonical(build), null, 2) + "\n");
     console.log("PASS: Task A2: no Agents nav link or #/agents route, per-person approvals with the MCP client shown, owner triage, approved product notes/issues/agent consumers with Hide, keyboard actions, file and HTTP fallback, and phone layouts with zero console errors.");
-    console.log("PASS: Task A1: four per-port agent summaries, nine read tool names, /mcp endpoint, JSON parity, keyboard disclosure and JSON scrolling, and phone layouts without overflow.");
+    console.log("PASS: Task A1: four per-port agent summaries, twelve read tool names, /mcp endpoint, JSON parity, keyboard disclosure and JSON scrolling, and phone layouts without overflow.");
     console.log("PASS: Task 23: aisle ring clearance at 1440px and 390px, secondary ink on product/Graph/Parts header metadata, and white/yellow double rings on selected tower tiles, rows and columns with AA contrast.");
     console.log("PASS: Task 22: hall-tint role checks, fresh-context Find captures with zero lit rings on cold load/hover/focus, one selected directory row with full rings and no side bar, and phone Filters disclosure with at least 50% hall-plan share.");
     console.log("PASS: Task 20: acrylic plates, shared Gold/Silver/Bronze/Uncertified stamps across app and README art, full selected-row rings, desktop and phone viewport bounds, ruled table heads, compact mobile toolbar and menu refresh, and custom Parts chevrons. Capture: directory-selected.png.");

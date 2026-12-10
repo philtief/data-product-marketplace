@@ -522,7 +522,8 @@
   const state = {
     scope: "Group", scopeOpen: false, scopeQuery: "", personaOpen: false, query: "", exhibitor: "All", selected: null, tab: "Overview", firstLoad: true,
     filters: {type: new Set(), kind: new Set(), platform: new Set(), certification: new Set(), status: new Set()},
-    hall: null, aisle: null, markedAisle: null, directoryLimit: 50, directorySort: "hall", policy: null,
+    hall: null, aisle: null, markedAisle: null, directoryLimit: 50, directorySort: "hall", directoryMode: "products", policy: null,
+    pendingColumn: null, highlightedColumn: null, termLookupQuery: "", expandedTerm: "",
     graphDirection: "both", graphDepth: 1, graphPorts: false, graphBlast: "", graphHideUnrelated: false, graphSelectedNode: "",
     graphClassification: new Set(), graphCertification: new Set(),
     panel: null, sortKey: "name", sortDirection: 1,
@@ -762,7 +763,7 @@
     return `<details class="filter-menu${selected.size ? " active" : ""}"><summary>${title}<span>${selected.size ? selected.size : "All"}</span>${icon("chevron")}</summary><div class="filter-options">${options.map(([value, label]) => `<label><input type="checkbox" data-filter="${key}" value="${esc(value)}" ${selected.has(value) ? "checked" : ""}>${esc(label)}</label>`).join("")}</div></details>`;
   }
 
-  function matches(p) {
+  function matchesFiltersOnly(p) {
     if (state.watchingOnly && !isWatched(p)) return false;
     if (state.starsOnly && !isStarred(p.id)) return false;
     if (state.exhibitor === "domain" ? p.owner_kind !== "domain" : state.exhibitor !== "All" && p.tenant !== state.exhibitor) return false;
@@ -774,10 +775,58 @@
     if (state.filters.status.size && !state.filters.status.has(p.status)) return false;
     if (state.filters.kind.size && !p.outputPorts.some(port => state.filters.kind.has(kinds[port.kind].group))) return false;
     if (state.filters.platform.size && !state.filters.platform.has(p.platform)) return false;
+    return true;
+  }
+
+  function matches(p) {
+    if (!matchesFiltersOnly(p)) return false;
     const query = state.query.trim().toLowerCase();
     if (!query) return true;
-    const terms = p.outputPorts.flatMap(port => data.contracts[port.contractId].doc.schema.flatMap(s => s.properties.flatMap(prop => [prop.name, prop.description, ...(prop.authoritativeDefinitions || []).map(d => d.url)])));
+    const terms = p.outputPorts.flatMap(port => data.contracts[port.contractId].doc.schema.flatMap(s => s.properties.flatMap(prop => [
+      prop.name, prop.businessName || "", ...(Array.isArray(prop.synonyms) ? prop.synonyms : prop.synonyms ? [prop.synonyms] : []),
+      prop.description, prop.transformLogic || "",
+      ...(prop.authoritativeDefinitions || []).flatMap(d => [d.url, termId(d), termName(d)])
+    ])));
     return [p.name, p.id, code(p), ownerName(p), p.platform, platformLabel(p.platform), p.owner_kind === "domain" ? domainOwners[p.domain].name : "", domains[p.domain].name, p.team.name, ...p.team.members.flatMap(member => [member.username || member.name, member.role]), ...p.outputPorts.flatMap(port => [port.name, port.location || port.securable || ""]), ...terms].join(" ").toLowerCase().includes(query);
+  }
+
+  function matchingColumns(filteredProducts) {
+    const query = state.query.trim().toLowerCase();
+    const out = [];
+    for (const p of filteredProducts) {
+      const standCode = code(p);
+      for (const port of p.outputPorts) {
+        const contract = data.contracts[port.contractId];
+        if (!contract) continue;
+        const propResults = contract.registry?.property_results || {};
+        for (const schema of contract.doc.schema || []) {
+          for (const prop of schema.properties || []) {
+            const defs = (prop.authoritativeDefinitions || []).map(d => ({id: termId(d), name: termName(d), url: d.url}));
+            let rank = 3;
+            if (query) {
+              const nameL = (prop.name || "").toLowerCase();
+              const bnameL = (prop.businessName || "").toLowerCase();
+              const synText = (Array.isArray(prop.synonyms) ? prop.synonyms.join(" ") : (prop.synonyms || "")).toLowerCase();
+              const termText = defs.map(t => `${t.id} ${t.name} ${t.url}`).join(" ").toLowerCase();
+              const descText = `${prop.description || ""} ${prop.transformLogic || ""} ${p.name} ${port.name}`.toLowerCase();
+              if (nameL === query) rank = 0;
+              else if (nameL.startsWith(query)) rank = 1;
+              else if (nameL.includes(query) || bnameL.includes(query) || synText.includes(query) || termText.includes(query)) rank = 2;
+              else if (descText.includes(query)) rank = 3;
+              else continue;
+            }
+            out.push({p, port, prop, defs, quality: propResults[prop.name] || "no_rule", standCode, rank});
+          }
+        }
+      }
+    }
+    out.sort((a, b) => a.rank - b.rank || a.standCode.localeCompare(b.standCode) || a.port.id.localeCompare(b.port.id) || a.prop.name.localeCompare(b.prop.name));
+    return out;
+  }
+
+  function columnRows(items) {
+    if (!items.length) return `<div class="empty-state"><h3>No matching column</h3><p>No documented contract column matches '${esc(state.query || "these filters")}'.</p><button class="text-button" data-action="clear-filters">Clear the search and filters</button></div>`;
+    return items.map(({p, port, prop, defs, quality}) => `<article class="directory-row column-row" data-column-row="${esc(p.id)}/${esc(port.id)}/${esc(prop.name)}" data-jump-product="${esc(p.id)}" data-jump-port="${esc(port.id)}" data-jump-column="${esc(prop.name)}" tabindex="0" aria-label="Open column ${esc(prop.name)} on ${esc(p.name)}"><div class="directory-top column-top"><a class="column-name-link" href="#/product/${esc(p.id)}" data-jump-product="${esc(p.id)}" data-jump-port="${esc(port.id)}" data-jump-column="${esc(prop.name)}"><code>${esc(prop.name)}</code></a><span class="column-type">${esc(prop.logicalType || "string")}${prop.semanticType ? ` · ${esc(prop.semanticType)}` : ""}</span><span class="column-quality">${propertyQualityCell(quality)}</span></div><div class="directory-meta column-meta">${chip(p, "small")}<span class="column-product-label">${esc(p.name)}</span><span class="quiet">· ${esc(port.name)}</span>${defs.slice(0, 2).map(t => `<span class="column-term-pill" title="${esc(t.id)}">${esc(t.name)}</span>`).join("")}</div>${prop.description ? `<p class="column-desc">${esc(prop.description)}</p>` : ""}</article>`).join("");
   }
 
   function sortDirectory(products) {
@@ -791,7 +840,12 @@
     const existingPlan = main.querySelector(".plan-scroll");
     const oldScroll = resetPage ? 0 : main.querySelector("#directory-list")?.scrollTop || 0;
     const base = scoped();
-    const found = sortDirectory(base.filter(matches));
+    const isColumns = state.directoryMode === "columns";
+    const foundCols = isColumns ? matchingColumns(base.filter(matchesFiltersOnly)) : [];
+    const found = isColumns
+      ? sortDirectory([...new Map(foundCols.map(item => [item.p.id, item.p])).values()])
+      : sortDirectory(base.filter(matches));
+    const totalItems = isColumns ? foundCols.length : found.length;
     if (state.selected && !found.some(p => p.id === state.selected)) {
       state.selected = null;
       if (!state.aisle) state.markedAisle = null;
@@ -804,7 +858,7 @@
     const selection = state.aisle ? (() => {
       const [hall, number] = state.aisle.split("·");
       const name = capabilities(domains[hall]).find(c => c.aisle === Number(number)).name;
-      return `<div class="directory-selection">${hall} · ${number} ${esc(name)} · ${found.length} products · <button class="text-button" data-action="clear-aisle">Clear</button></div>`;
+      return `<div class="directory-selection">${hall} · ${number} ${esc(name)} · ${isColumns ? `${fmt(foundCols.length)} columns across ${found.length} products` : `${found.length} products`} · <button class="text-button" data-action="clear-aisle">Clear</button></div>`;
     })() : "";
     const nonMemberNotice = state.scope !== "Group" && !data.meta.user.bus.includes(state.scope)
       ? `<p class="scope-notice">You are not a member of ${esc(bus[state.scope].name)}. You see only what ${esc(bus[state.scope].name)} shares with you.</p>` : "";
@@ -812,6 +866,10 @@
       ? `<div class="guide-note" role="note"><span>New here?<span class="sr-only"> Five short tours show how to run products, find data, change contracts and steer the marketplace.</span></span><a href="#/guide">Open the guide</a><button type="button" class="text-button" data-action="dismiss-guide-note" aria-label="Dismiss guide note">Dismiss</button></div>` : "";
     const platformKeys = [...new Set([...platformOrder, ...base.map(p => p.platform)])].filter(key => base.some(p => p.platform === key));
     const platformOptions = platformKeys.map(key => [key, `${platformLabel(key)} (${base.filter(p => p.platform === key).length})`]);
+    const modeSwitch = `<div class="directory-mode-switch" role="group" aria-label="Directory view"><button type="button" data-directory-mode="products" aria-pressed="${!isColumns}">Products</button><button type="button" data-directory-mode="columns" aria-pressed="${isColumns}">Columns</button></div>`;
+    const sortControl = isColumns ? "" : `<label class="directory-sort">Sort <select id="directory-sort" aria-label="Sort directory"><option value="hall" ${state.directorySort === "hall" ? "selected" : ""}>Hall order</option><option value="stars" ${state.directorySort === "stars" ? "selected" : ""}>Most starred</option><option value="recent" ${state.directorySort === "recent" ? "selected" : ""}>Recently changed</option></select></label>`;
+    const countLabel = isColumns ? `${fmt(foundCols.length)} ${foundCols.length === 1 ? "column" : "columns"}` : `${fmt(found.length)} ${found.length === 1 ? "product" : "products"}`;
+    const renderRows = () => isColumns ? columnRows(foundCols.slice(0, state.directoryLimit)) : directoryRows(found.slice(0, state.directoryLimit));
     const markup = `<div class="page-heading find-heading"><h1>Find a data product</h1>${firstRunNotice}<span class="quiet">${data.domains.length} halls · ${data.domains.reduce((n, d) => n + d.capabilities.length, 0)} capability aisles</span></div>
       <div class="find-notices">${nonMemberNotice}</div>
       <div class="find-controls${state.filtersOpen ? " show-all" : ""}"><button class="filters-toggle" data-action="toggle-filters" aria-expanded="${Boolean(state.filtersOpen)}" aria-controls="find-filter-controls">${icon("filter", true)}Filters</button><div class="find-filter-controls" id="find-filter-controls"><div class="find-lede"><p>Browse the halls. Explore a stand. Put the data to use.</p><p class="summary-line"><strong>${domainCount} global domain products</strong> · <strong>${registryCount} BU products listed for the registry</strong> · ${certified}% certified · ${global.filter(p => p.health.sla === "breached").length} SLA breaches today${state.scope !== "Group" ? ` · <strong>${base.length - global.length} local products in ${bus[state.scope].name}</strong>` : ""}<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></p></div>
@@ -819,7 +877,7 @@
       <div class="filter-chips">${filterMenu("type", "Type", Object.entries(typeNames))}${filterMenu("kind", "Port kind", [...new Set(Object.values(kinds).map(k => k.group))].map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)]))}${filterMenu("platform", "Platform", platformOptions)}${filterMenu("certification", "Certification", ["gold", "silver", "bronze", "none"].map(v => [v, v === "none" ? "None" : v.charAt(0).toUpperCase() + v.slice(1)]))}${filterMenu("status", "Status", ["active", "deprecated", "draft", "proposed", "retired"].map(v => [v, v.charAt(0).toUpperCase() + v.slice(1)]))}<button class="filter-chip" data-action="watching-filter" aria-pressed="${state.watchingOnly}">${icon("watch", true)}Watching</button><button class="filter-chip" data-action="stars-filter" aria-pressed="${state.starsOnly}">${icon("star", true)}My stars</button>${filtered ? `<button class="text-button" data-action="clear-filters">Clear filters${state.hall ? ` · ${state.hall}` : ""}${state.policy ? ` · ${state.policy}` : ""}</button>` : ""}</div><div class="save-view-tools">${savedViewControls()}</div></div></div></div>
       <div class="find-workspace${filtered && found.length <= 10 ? " is-focused-search" : ""}"><section aria-labelledby="plan-title"><div class="workspace-title"><h2 id="plan-title">The hall plan</h2><div class="plan-key"><span><i class="key-stand"></i>Aisle</span><span><i class="key-stand lit"></i>Lit stands · matching share</span></div></div>
       <div class="plan-scroll" tabindex="0" aria-label="Hall plan; arrow keys move between aisles"><div class="hall-plan">${Object.entries(data.meta.families).map(([family, name], index) => `<div class="hall-row family-${family}"><div class="family-label"><strong>${family}</strong><span>${name}</span><span class="family-total" data-family-total="${family}"></span></div><div class="hall-grid">${data.domains.filter(d => d.family === family).map(d => `<section class="hall" aria-label="Hall ${d.hall}: ${esc(d.name)}"><div class="hall-sign">${hallChip(d.hall)}<span class="hall-name">${esc(d.name.replace(/ Management$/, ""))}</span><span class="hall-total" data-hall-total="${d.hall}"></span></div>${capabilities(d).map(capability => `<button class="aisle${capability.aisle === 0 ? " aisle-domain" : ""}" data-aisle="${d.hall}·${String(capability.aisle).padStart(2, "0")}" data-hall="${d.hall}" data-aisle-number="${capability.aisle}" style="--delay:${index * 24}ms" aria-pressed="false" tabindex="-1" aria-describedby="stand-tooltip"><span class="aisle-number">${String(capability.aisle).padStart(2, "0")}</span><span class="aisle-name">${esc(capability.name)}</span><span class="aisle-count"></span><span class="aisle-track"><span class="aisle-strip"><span class="aisle-fill"></span></span></span></button>`).join("")}</section>`).join("")}</div></div>`).join("")}</div></div><p class="plan-help">Strip lengths use a square-root scale within each hall. Select an aisle to filter the directory. Arrow keys move; Enter selects; Esc clears.</p></section>
-      <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools"><label class="directory-sort">Sort <select id="directory-sort" aria-label="Sort directory"><option value="hall" ${state.directorySort === "hall" ? "selected" : ""}>Hall order</option><option value="stars" ${state.directorySort === "stars" ? "selected" : ""}>Most starred</option><option value="recent" ${state.directorySort === "recent" ? "selected" : ""}>Recently changed</option></select></label><span class="quiet" id="result-count">${fmt(found.length)} ${found.length === 1 ? "product" : "products"}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="Product directory" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : directoryRows(found.slice(0, state.directoryLimit))}</div><div class="directory-pagination"><span id="page-count">${found.length ? `Showing 1 to ${Math.min(found.length, state.directoryLimit)} of ${fmt(found.length)}` : "Showing 0 of 0"}</span>${found.length > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}</div></div></section></div>`;
+      <section aria-labelledby="directory-title"><div class="workspace-title"><h2 id="directory-title">Directory</h2><div class="directory-head-tools">${modeSwitch}${sortControl}<span class="quiet" id="result-count">${countLabel}</span></div></div>${selection}<div class="directory"><div class="directory-guide" id="directory-guide"></div><div class="directory-list" id="directory-list" aria-label="${isColumns ? "Column directory" : "Product directory"}" aria-busy="${state.firstLoad}">${state.firstLoad ? Array.from({length: 8}, () => `<div class="skeleton" aria-hidden="true"><span></span><span></span></div>`).join("") : renderRows()}</div><div class="directory-pagination"><span id="page-count">${totalItems ? `Showing 1 to ${Math.min(totalItems, state.directoryLimit)} of ${fmt(totalItems)}` : "Showing 0 of 0"}</span>${totalItems > state.directoryLimit ? `<button data-action="show-more">Show 50 more</button>` : ""}</div></div></section></div>`;
     if (existingPlan) {
       const next = document.createElement("div"); next.innerHTML = markup;
       [".page-heading", ".find-notices", ".find-controls"].forEach(selector => main.querySelector(selector).replaceWith(next.querySelector(selector)));
@@ -832,10 +890,10 @@
       state.firstLoad = false; clearTimeout(directoryTimer);
       directoryTimer = setTimeout(() => {
         if (!list.isConnected) return;
-        list.innerHTML = directoryRows(found.slice(0, state.directoryLimit)); list.setAttribute("aria-busy", "false"); updateGuide();
+        list.innerHTML = renderRows(); list.setAttribute("aria-busy", "false"); updateGuide(foundCols.length, found.length);
       }, 300);
-    } else updateGuide();
-    announce(`${found.length} products found.`);
+    } else updateGuide(foundCols.length, found.length);
+    announce(isColumns ? `${foundCols.length} columns found across ${found.length} products.` : `${found.length} products found.`);
   }
 
   function updateAisles(base, found, filtered) {
@@ -883,10 +941,15 @@
     }).join("");
   }
 
-  function updateGuide() {
-    const rows = [...document.querySelectorAll("#directory-list [data-row]")];
+  function updateGuide(colCount = 0, productCount = 0) {
     const guide = document.querySelector("#directory-guide");
     if (!guide) return;
+    if (state.directoryMode === "columns") {
+      if (!colCount) { guide.innerHTML = "No matching columns"; return; }
+      guide.innerHTML = `<strong>${fmt(colCount)}</strong> ${colCount === 1 ? "column" : "columns"} across <strong>${fmt(productCount)}</strong> ${productCount === 1 ? "product" : "products"} · click a column to open its contract`;
+      return;
+    }
+    const rows = [...document.querySelectorAll("#directory-list [data-row]")];
     if (!rows.length) { guide.innerHTML = "No matching stands"; return; }
     const first = byId[rows[0].dataset.row], last = byId[rows[rows.length - 1].dataset.row];
     if (state.directorySort === "stars") guide.innerHTML = `Most starred · <strong>${starCount(first)}</strong> to <strong>${starCount(last)}</strong> stars`;
@@ -1402,11 +1465,16 @@
     if (!canBrowse(p)) { renderUnavailable(p ? "This product is not visible to you." : "This product does not exist in the sample registry."); return; }
     if (lastProduct !== id) {
       state.tab = state.pendingTab || "Overview"; state.pendingTab = "";
+      state.highlightedColumn = state.pendingColumn && state.pendingColumn.productId === id ? state.pendingColumn : null;
+      state.pendingColumn = null;
       state.graphPorts = false; state.graphBlast = ""; state.graphHideUnrelated = false; state.graphSelectedNode = "";
       state.graphClassification.clear(); state.graphCertification.clear();
       lastProduct = id;
-    } else if (state.pendingTab) {
-      state.tab = state.pendingTab; state.pendingTab = "";
+    } else if (state.pendingTab || (state.pendingColumn && state.pendingColumn.productId === id)) {
+      if (state.pendingTab) { state.tab = state.pendingTab; state.pendingTab = ""; }
+      if (state.pendingColumn && state.pendingColumn.productId === id) {
+        state.highlightedColumn = state.pendingColumn; state.pendingColumn = null;
+      }
     }
     state.selected = id; state.markedAisle = aisleKey(p);
     if (state.aisle && state.aisle !== state.markedAisle) state.aisle = null;
@@ -1507,7 +1575,7 @@
   }
 
   function renderAgentContext(p, port) {
-    const tools = ["search_products", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms"];
+    const tools = ["search_products", "search_columns", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms", "get_term_context", "root_cause_analysis"];
     const connection = `<p class="panel-note" data-agent-endpoint>Read-only MCP endpoint <code>/mcp</code> when served by the app.</p><ul class="agent-tools" aria-label="Read-only MCP tools">${tools.map(name => `<li><code>${name}</code></li>`).join("")}</ul>`;
     const heading = `<h3 id="agent-title-${esc(port.id)}">For agents</h3>`;
     let pack;
@@ -1547,7 +1615,7 @@
       <p class="contract-id"><code>${identifier(port.location || port.securable || "")}</code></p><div class="contract-facts"><span>Contract <code>${identifier(contract.id)}</code> · v${contract.version}</span><span class="${registry.ci.status === "passed" ? "success" : "critical"}">${icon(registry.ci.status === "passed" ? "check" : "close", true)}CI ${registry.ci.status} · ${registry.ci.checked_at}</span><span>Classification: ${classification(contract)}</span></div>
       ${renderServerBlock(contract)}
       <div id="yaml-${port.id}" hidden><pre>${esc(yaml(contract))}</pre></div>
-      <div class="table-scroll"><table class="contract-table"><thead><tr><th>Property</th><th>Logical type</th><th>Description</th><th>Classification</th><th>Business terms · business glossary</th><th>Quality</th></tr></thead><tbody>${properties.map(prop => `<tr><td><code>${esc(prop.name)}</code>${prop.semanticType ? `<br><small>${prop.semanticType}</small>` : ""}</td><td>${esc(prop.logicalType)}</td><td>${esc(prop.description)}</td><td>${esc(prop.classification)}</td><td>${(prop.authoritativeDefinitions || []).map(def => `<a class="term-link" href="${esc(def.url)}" title="${esc(termId(def))} · Open in business glossary">${esc(termName(def))}</a>`).join("") || `<span class="warning">Group term missing</span>`}</td><td>${propertyQualityCell(results[prop.name])}</td></tr>`).join("")}</tbody></table></div>
+      <div class="table-scroll"><table class="contract-table"><thead><tr><th>Property</th><th>Logical type</th><th>Description</th><th>Classification</th><th>Business terms · business glossary</th><th>Quality</th></tr></thead><tbody>${properties.map(prop => { const isHi = state.highlightedColumn && state.highlightedColumn.productId === p.id && state.highlightedColumn.portId === port.id && state.highlightedColumn.column === prop.name; return `<tr data-contract-column="${esc(prop.name)}"${isHi ? ' class="is-highlighted-column"' : ""}><td><code>${esc(prop.name)}</code>${prop.semanticType ? `<br><small>${prop.semanticType}</small>` : ""}</td><td>${esc(prop.logicalType)}</td><td>${esc(prop.description)}</td><td>${esc(prop.classification)}</td><td>${(prop.authoritativeDefinitions || []).map(def => `<a class="term-link" href="${esc(def.url)}" title="${esc(termId(def))} · Open in business glossary">${esc(termName(def))}</a>`).join("") || `<span class="warning">Group term missing</span>`}</td><td>${propertyQualityCell(results[prop.name])}</td></tr>`; }).join("")}</tbody></table></div>
       <h3>Quality rules by ODCS dimension</h3><div class="quality-rules">${rules.length ? rules.map(rule => { const result = registry.quality_results[rule.dimension]; return `<div class="rule-row" data-quality-dimension="${rule.dimension}" data-result="${result}"><strong>${esc(rule.dimension)}</strong><span>${esc(rule.description)} <span class="${result === "passed" ? "success" : "critical"}">${icon(result === "passed" ? "check" : "close", true)}${result}</span></span></div>`; }).join("") : `<p class="warning">No quality rules defined.</p>`}</div>
       ${renderAgentIssues(p, port)}
       <h3>Service level agreement</h3>${contract.slaProperties?.length ? `<div class="contract-facts">${contract.slaProperties.map(property => `<span>${esc(property.property)}: <strong>${esc(property.value)} ${esc(property.unit || "")}</strong></span>`).join("")}</div>` : `<p class="warning">No SLA declared. The product fails Group policy GP-04.</p>`}
@@ -1883,6 +1951,61 @@
     }
   }
 
+  function indexVisibleTerms() {
+    const map = new Map();
+    for (const p of sorted) {
+      if (!canBrowse(p)) continue;
+      for (const port of p.outputPorts) {
+        const contract = data.contracts[port.contractId];
+        if (!contract) continue;
+        const propResults = contract.registry?.property_results || {};
+        for (const schema of contract.doc.schema || []) {
+          for (const prop of schema.properties || []) {
+            for (const def of prop.authoritativeDefinitions || []) {
+              const id = termId(def);
+              if (!id) continue;
+              let entry = map.get(id);
+              if (!entry) {
+                entry = {id, name: termName(def), url: def.url, products: new Set(), bindings: []};
+                map.set(id, entry);
+              }
+              entry.products.add(p.id);
+              entry.bindings.push({p, port, prop, quality: propResults[prop.name] || "no_rule"});
+            }
+          }
+        }
+      }
+    }
+    return [...map.values()].sort((a, b) => b.bindings.length - a.bindings.length || a.id.localeCompare(b.id));
+  }
+
+  function renderTermBindingsRows(terms) {
+    const query = state.termLookupQuery.trim().toLowerCase();
+    const filtered = query
+      ? terms.filter(t => `${t.id} ${t.name} ${t.url}`.toLowerCase().includes(query))
+      : terms;
+    const shown = filtered.slice(0, query ? 30 : 12);
+    if (!shown.length) return `<tr><td colspan="4" class="quiet">No visible bound business terms match '${esc(state.termLookupQuery)}'.</td></tr>`;
+    return shown.map(term => {
+      const open = state.expandedTerm === term.id;
+      const detail = open ? `<tr class="term-bindings-detail" data-term-panel="${esc(term.id)}"><td colspan="4"><ul class="term-binding-list">${term.bindings.slice(0, 25).map(({p, port, prop, quality}) => `<li>${chip(p, "small")}<a href="#/product/${esc(p.id)}" data-jump-product="${esc(p.id)}" data-jump-port="${esc(port.id)}" data-jump-column="${esc(prop.name)}">${esc(p.name)}</a><span class="quiet">· ${esc(port.name)}</span><code>${esc(prop.name)}</code>${prop.transformLogic ? `<span class="quiet">(${esc(prop.transformLogic)})</span>` : ""}${propertyQualityCell(quality)}</li>`).join("")}${term.bindings.length > 25 ? `<li class="quiet">Showing 25 of ${fmt(term.bindings.length)} bindings</li>` : ""}</ul></td></tr>` : "";
+      return `<tr data-term-row="${esc(term.id)}"><th scope="row">${esc(term.name)}<br><small><code>${esc(term.id)}</code></small></th><td class="number">${fmt(term.products.size)}</td><td class="number">${fmt(term.bindings.length)}</td><td><button class="text-button" data-expand-term="${esc(term.id)}" aria-expanded="${open}">${open ? "Hide bindings" : `Show ${fmt(term.bindings.length)} bindings`}</button></td></tr>${detail}`;
+    }).join("");
+  }
+
+  function updateTermLookup() {
+    const tbody = document.querySelector("#governance-term-bindings-body");
+    if (!tbody) return;
+    const terms = indexVisibleTerms();
+    tbody.innerHTML = renderTermBindingsRows(terms);
+    const countEl = document.querySelector("#term-lookup-count");
+    if (countEl) {
+      const query = state.termLookupQuery.trim().toLowerCase();
+      const matched = query ? terms.filter(t => `${t.id} ${t.name} ${t.url}`.toLowerCase().includes(query)).length : terms.length;
+      countEl.textContent = `${fmt(matched)} of ${fmt(terms.length)} bound terms`;
+    }
+  }
+
   function renderGovernance() {
     const rows = data.bus.map(bu => {
       const owned = products.filter(p => p.tenant === bu.id && p.publication === "global");
@@ -1925,10 +2048,15 @@
       const count = products.filter(p => p.source.repository === repo.id).length;
       return `<tr data-repository="${esc(repo.id)}"><th scope="row"><code>${esc(repo.id)}</code><br><small>${esc(repo.visibility)} · ${esc(repo.default_branch)}</small></th><td>${esc(bus[repo.bu]?.name || "Group")}</td><td class="number repository-products">${count}</td><td><code>${esc(repo.head_commit)}</code></td><td><time>${esc(repo.last_sync_at)}</time>${repo.failed_push_at ? `<br><small class="warning">Push failed <time>${esc(repo.failed_push_at)}</time></small>` : ""}</td><td>${repo.last_arrival === "push" ? "Release-job push" : "Nightly pull"}${repo.failed_push_at ? "<br><small>Repaired the missed release-job push</small>" : ""}</td></tr>`;
     }).join("");
+    const visibleTerms = indexVisibleTerms();
+    const termBindingsRows = renderTermBindingsRows(visibleTerms);
+    const matchedTermCount = state.termLookupQuery.trim()
+      ? visibleTerms.filter(t => `${t.id} ${t.name} ${t.url}`.toLowerCase().includes(state.termLookupQuery.trim().toLowerCase())).length
+      : visibleTerms.length;
     main.innerHTML = `<div class="page-heading"><div><h1>Governance</h1><p>Published policies, product scores and the limits of the regional registry.</p></div><span class="quiet">Snapshot · 10:42</span></div>
     <section class="section"><h2>Group publication policies</h2><div class="table-scroll"><table><thead><tr><th>Policy</th><th>Title</th><th>Kind</th><th class="number">Products checked</th><th class="number">Passing</th><th class="number">Failing</th></tr></thead><tbody>${data.policies.map(policy => `<tr><th scope="row"><code>${policy.id}</code><br><small>Group policy</small></th><td>${esc(policy.title)}</td><td>${policy.kind}</td><td class="number">${policy.checked}</td><td class="number success">${policy.passing}</td><td class="number">${policy.failing ? `<button class="text-button critical policy-link" data-policy="${policy.id}" aria-label="Show ${policy.failing} products failing ${policy.id}">${policy.failing} · View products</button>` : "0"}</td></tr>`).join("")}</tbody></table></div></section>
     <div class="registry-lower"><section><h2>Scores by BU</h2><table><thead><tr>${sortHead("name", "BU")}${sortHead("maturity", "Maturity score / 100")}${sortHead("dq", "Quality index / 100")}${sortHead("count", "Global products")}</tr></thead><tbody>${rows.map(bu => `<tr><th scope="row">${bu.name}</th><td class="number">${bu.maturity}</td><td class="number">${bu.dq}</td><td class="number">${bu.count}</td></tr>`).join("")}</tbody></table><p class="panel-note">Mean score across global products · registry snapshot, 10:42.</p></section><section><h2>Platform budget</h2>${budgets()}${regionNote(true)}</section></div>
-    <section class="section" id="governance-coverage"><h2>Coverage and demand<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><p class="panel-note">${state.viewRole === "gdo" ? "" : "Details for your BUs: BU A and BU C. Group totals are counts only."} The Data Office sees every BU.</p><div class="registry-lower"><section><h3>Working catalogs vs products by BU</h3><div class="table-scroll"><table><thead><tr><th>BU</th><th class="number">Working</th><th class="number">In products</th><th class="number">Coverage</th></tr></thead><tbody>${coverageRows}</tbody><tfoot><tr><th scope="row">Group total</th><td class="number">${fmt(groupWorking)}</td><td class="number">${fmt(groupProducts)}</td><td class="number">${Math.round(groupProducts / (groupWorking + groupProducts) * 100)}%</td></tr></tfoot></table></div></section><div class="demand-stack"><section><h3>Business terms without a product (${cov.uncovered_terms.total})</h3><div class="table-scroll"><table><thead><tr><th>Term</th><th>Domain</th></tr></thead><tbody>${cov.uncovered_terms.top.map(item => `<tr><td>${esc(item.term)}<br><small><code>${esc(item.code)}</code></small></td><td>${hallChip(item.domain)} ${esc(domains[item.domain].name.replace(/ Management$/, ""))}</td></tr>`).join("")}</tbody></table></div></section><section><h3>Searches with no result (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Query</th><th class="number">Searches</th></tr></thead><tbody>${cov.zero_result_searches.map(item => `<tr><td>${esc(item.query)}</td><td class="number">${fmt(item.count)}</td></tr>`).join("")}</tbody></table></div></section></div></div><section class="platforms-block" id="governance-repositories"><h3>Repositories</h3><div class="table-scroll"><table class="repository-table"><thead><tr><th>Repository</th><th>BU</th><th class="number">Products</th><th>Head commit</th><th>Last sync</th><th>How it arrived</th></tr></thead><tbody>${repositoryRows}</tbody></table></div><p class="panel-note">Release jobs push merged specs, contracts and CI results. Nightly reconciliation pulls missed changes from Git.</p></section><section class="platforms-block" id="governance-platforms"><h3>Platforms</h3><div class="table-scroll"><table><thead><tr><th>Platform</th><th class="number">Products</th><th class="number">Ports</th><th class="number">Contracts with a server</th><th class="number">Tested in last 7 days</th><th class="number">Failing tests</th></tr></thead><tbody>${platformRows}</tbody><tfoot><tr><th scope="row">Total</th><td class="number">${fmt(platformTotals.products)}</td><td class="number">${fmt(platformTotals.ports)}</td><td class="number">${fmt(platformTotals.withServer)}</td><td class="number">${fmt(platformTotals.tested7d)}</td><td class="number${platformTotals.failing ? " critical" : ""}">${fmt(platformTotals.failing)}</td></tr></tfoot></table></div><p class="panel-note">Group-wide counts across registered output ports. Tested in last 7 days counts ports checked since 2026-11-23 (snapshot 2026-11-30).</p></section><section class="unmanaged-block"><h3>Top unmanaged tables by reads (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Table</th><th>BU</th><th>Hall</th><th class="number">Reads · 30d</th></tr></thead><tbody>${unmanaged.map(item => `<tr><td><code>${identifier(item.table)}</code></td><td>${bus[item.bu].name}</td><td>${hallChip(item.domain)}</td><td class="number">${fmt(item.reads_30d)}</td></tr>`).join("")}</tbody></table></div><p class="panel-note">Read counts only from system tables; no person is shown. Group total: ${cov.unmanaged_tables.length} top unmanaged tables · ${fmt(cov.unmanaged_tables.reduce((sum, item) => sum + item.reads_30d, 0))} reads in 30 days.</p></section></section>
+    <section class="section" id="governance-coverage"><h2>Coverage and demand<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><p class="panel-note">${state.viewRole === "gdo" ? "" : "Details for your BUs: BU A and BU C. Group totals are counts only."} The Data Office sees every BU.</p><div class="registry-lower"><section><h3>Working catalogs vs products by BU</h3><div class="table-scroll"><table><thead><tr><th>BU</th><th class="number">Working</th><th class="number">In products</th><th class="number">Coverage</th></tr></thead><tbody>${coverageRows}</tbody><tfoot><tr><th scope="row">Group total</th><td class="number">${fmt(groupWorking)}</td><td class="number">${fmt(groupProducts)}</td><td class="number">${Math.round(groupProducts / (groupWorking + groupProducts) * 100)}%</td></tr></tfoot></table></div></section><div class="demand-stack"><section><h3>Business terms without a product (${cov.uncovered_terms.total})</h3><div class="table-scroll"><table><thead><tr><th>Term</th><th>Domain</th></tr></thead><tbody>${cov.uncovered_terms.top.map(item => `<tr><td>${esc(item.term)}<br><small><code>${esc(item.code)}</code></small></td><td>${hallChip(item.domain)} ${esc(domains[item.domain].name.replace(/ Management$/, ""))}</td></tr>`).join("")}</tbody></table></div></section><section><h3>Searches with no result (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Query</th><th class="number">Searches</th></tr></thead><tbody>${cov.zero_result_searches.map(item => `<tr><td>${esc(item.query)}</td><td class="number">${fmt(item.count)}</td></tr>`).join("")}</tbody></table></div></section></div></div><section class="platforms-block" id="governance-term-bindings"><div class="term-lookup-head"><h3>Business term bindings (reverse lookup)</h3><div class="term-lookup-controls"><label class="sr-only" for="term-lookup-input">Filter business terms</label><input type="search" id="term-lookup-input" placeholder="Filter by term ID or name" value="${esc(state.termLookupQuery)}" autocomplete="off"><span class="quiet" id="term-lookup-count">${fmt(matchedTermCount)} of ${fmt(visibleTerms.length)} bound terms</span></div></div><div class="table-scroll"><table><thead><tr><th>Business term</th><th class="number">Products</th><th class="number">Columns</th><th>Bindings</th></tr></thead><tbody id="governance-term-bindings-body">${termBindingsRows}</tbody></table></div><p class="panel-note">Indexed from ODCS column <code>authoritativeDefinitions</code> across products visible to you. Select a binding to open and highlight that column in its contract.</p></section><section class="platforms-block" id="governance-repositories"><h3>Repositories</h3><div class="table-scroll"><table class="repository-table"><thead><tr><th>Repository</th><th>BU</th><th class="number">Products</th><th>Head commit</th><th>Last sync</th><th>How it arrived</th></tr></thead><tbody>${repositoryRows}</tbody></table></div><p class="panel-note">Release jobs push merged specs, contracts and CI results. Nightly reconciliation pulls missed changes from Git.</p></section><section class="platforms-block" id="governance-platforms"><h3>Platforms</h3><div class="table-scroll"><table><thead><tr><th>Platform</th><th class="number">Products</th><th class="number">Ports</th><th class="number">Contracts with a server</th><th class="number">Tested in last 7 days</th><th class="number">Failing tests</th></tr></thead><tbody>${platformRows}</tbody><tfoot><tr><th scope="row">Total</th><td class="number">${fmt(platformTotals.products)}</td><td class="number">${fmt(platformTotals.ports)}</td><td class="number">${fmt(platformTotals.withServer)}</td><td class="number">${fmt(platformTotals.tested7d)}</td><td class="number${platformTotals.failing ? " critical" : ""}">${fmt(platformTotals.failing)}</td></tr></tfoot></table></div><p class="panel-note">Group-wide counts across registered output ports. Tested in last 7 days counts ports checked since 2026-11-23 (snapshot 2026-11-30).</p></section><section class="unmanaged-block"><h3>Top unmanaged tables by reads (30 days)</h3><div class="table-scroll"><table><thead><tr><th>Table</th><th>BU</th><th>Hall</th><th class="number">Reads · 30d</th></tr></thead><tbody>${unmanaged.map(item => `<tr><td><code>${identifier(item.table)}</code></td><td>${bus[item.bu].name}</td><td>${hallChip(item.domain)}</td><td class="number">${fmt(item.reads_30d)}</td></tr>`).join("")}</tbody></table></div><p class="panel-note">Read counts only from system tables; no person is shown. Group total: ${cov.unmanaged_tables.length} top unmanaged tables · ${fmt(cov.unmanaged_tables.reduce((sum, item) => sum + item.reads_30d, 0))} reads in 30 days.</p></section></section>
     <section class="section" id="governance-analyses"><h2>Analyses<span class="sample-mark" title="Invented figures for the prototype">Sample data</span></h2><div class="table-scroll"><table><thead><tr><th>Analysis</th><th>Scope</th><th>Last run</th><th class="number">${state.viewRole === "gdo" ? "Visible findings" : "Your BUs"}</th><th class="number">Group total</th><th>Details</th></tr></thead><tbody>${analysisRows}</tbody></table></div><p class="panel-note">Run as Lakeflow Jobs or Genie over <code>group_registry</code> and system tables.</p></section>
     <section class="dashboard-embed" aria-label="AI/BI dashboard placeholder"><h2>AI/BI dashboard: group registry</h2><p class="quiet">Embedded from Databricks in the app</p><div class="dashboard-schematic" aria-hidden="true"><div class="schematic-bars">${[35, 59, 45, 80, 68, 91, 73].map(height => `<span style="height:${height}%"></span>`).join("")}</div><div class="schematic-table"><span></span><span></span><span></span><span></span></div></div><p class="panel-note">Placeholder schematic. This offline prototype does not load an embedded dashboard.</p></section>`;
   }
@@ -3337,8 +3465,16 @@
     document.title = `${name === "product" ? byId[id]?.name || "Product" : {mine: "My products", kpis: "Marketplace KPIs", find: "Find", group: "Group view", bu: "My BU", graph: "Product graph", governance: "Governance", guide: "Guide", about: "About", tasks: "My tasks", requests: "My requests"}[name]} · Data Marketplace`;
     routes[name](id);
     if (["tasks", "product"].includes(name)) loadAgentData();
-    main.scrollTop = 0;
-    window.scrollTo(0, 0);
+    if (name === "product" && state.tab === "Ports and contracts" && state.highlightedColumn && state.highlightedColumn.productId === id) {
+      const targetRow = document.querySelector(`[data-contract-port="${CSS.escape(state.highlightedColumn.portId)}"] [data-contract-column="${CSS.escape(state.highlightedColumn.column)}"]`);
+      if (targetRow) {
+        targetRow.scrollIntoView({block: "center", behavior: "instant"});
+        announce(`Column ${state.highlightedColumn.column} highlighted on port ${state.highlightedColumn.portId}.`);
+      }
+    } else {
+      main.scrollTop = 0;
+      window.scrollTo(0, 0);
+    }
   }
 
   function clearFilters() {
@@ -3361,8 +3497,31 @@
   document.addEventListener("click", event => {
     if (state.scopeOpen && !event.target.closest("#scope-picker")) closeScopePicker(false);
     if (state.personaOpen && !event.target.closest("#persona-picker")) closePersonaPicker(false);
-    const target = event.target.closest("button, a, [data-row], [data-scope-option], [data-persona-option], [data-kpi-row]");
+    const target = event.target.closest("button, a, [data-row], [data-column-row], [data-scope-option], [data-persona-option], [data-kpi-row]");
     if (!target || target.disabled) return;
+    if (target.hasAttribute("data-directory-mode")) {
+      state.directoryMode = target.dataset.directoryMode === "columns" ? "columns" : "products";
+      renderFind();
+      document.querySelector(`[data-directory-mode="${state.directoryMode}"]`)?.focus();
+      return;
+    }
+    if (target.hasAttribute("data-jump-column")) {
+      const productId = target.dataset.jumpProduct, portId = target.dataset.jumpPort, column = target.dataset.jumpColumn;
+      state.pendingTab = "Ports and contracts";
+      state.pendingColumn = {productId, portId, column};
+      if (target.tagName !== "A") {
+        const nextHash = `#/product/${productId}`;
+        if (location.hash === nextHash) renderRoute(); else location.hash = nextHash;
+      }
+      return;
+    }
+    if (target.hasAttribute("data-expand-term")) {
+      const id = target.dataset.expandTerm;
+      state.expandedTerm = state.expandedTerm === id ? "" : id;
+      updateTermLookup();
+      document.querySelector(`[data-expand-term="${CSS.escape(id)}"]`)?.focus();
+      return;
+    }
     if (target.hasAttribute("data-agent-retry")) { loadAgentData(); return; }
     if (target.hasAttribute("data-agent-decision")) {
       const action = target.dataset.agentDecision, note = target.closest("[data-agent-approval]")?.querySelector('[name="decision_note"]')?.value;
@@ -3537,7 +3696,7 @@
   });
 
   function clearFindState() {
-    state.query = ""; search.value = ""; state.hall = null; state.aisle = null; state.markedAisle = null; state.selected = null; state.policy = null; state.exhibitor = "All"; state.watchingOnly = false; state.starsOnly = false; state.directorySort = "hall"; state.namingView = false; state.viewDefault = false; state.activeView = "";
+    state.query = ""; search.value = ""; state.hall = null; state.aisle = null; state.markedAisle = null; state.selected = null; state.policy = null; state.exhibitor = "All"; state.watchingOnly = false; state.starsOnly = false; state.directorySort = "hall"; state.directoryMode = "products"; state.namingView = false; state.viewDefault = false; state.activeView = "";
     Object.values(state.filters).forEach(set => set.clear());
   }
 
@@ -3727,6 +3886,7 @@
     if (event.target.id === "view-name") { state.viewName = event.target.value; event.target.setCustomValidity(""); }
     if (event.target.id === "scope-search") { state.scopeQuery = event.target.value; updateScopeAllList(); }
     if (event.target.id === "tower-bu-search") { state.towerSearch = event.target.value; updateTowerFilters(); }
+    if (event.target.id === "term-lookup-input") { state.termLookupQuery = event.target.value; updateTermLookup(); }
   });
 
   search.addEventListener("input", () => {
@@ -3858,6 +4018,14 @@
     }
     const row = event.target.closest("[data-row]");
     if (row && !event.target.closest("a") && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); if (event.key === "Enter") location.hash = `/product/${row.dataset.row}`; else selectProduct(row.dataset.row, false); }
+    const colRow = event.target.closest("[data-column-row]");
+    if (colRow && !event.target.closest("a") && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      state.pendingTab = "Ports and contracts";
+      state.pendingColumn = {productId: colRow.dataset.jumpProduct, portId: colRow.dataset.jumpPort, column: colRow.dataset.jumpColumn};
+      const nextHash = `#/product/${colRow.dataset.jumpProduct}`;
+      if (location.hash === nextHash) renderRoute(); else location.hash = nextHash;
+    }
   });
 
   function showTooltip(stand) {

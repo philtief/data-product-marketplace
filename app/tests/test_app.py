@@ -1515,8 +1515,9 @@ def test_context_sql_quotes_server_location_for_each_sql_platform(public_seed):
         assert javascript_context_packs(data, [(product["spec"]["id"], port["id"])]) == [{"pack": pack}]
 
 
-READ_TOOLS = {"search_products", "get_product", "get_port_contract", "get_context_pack", "get_graph", "get_quality",
-              "get_access_path", "list_domains", "list_terms"}
+READ_TOOLS = {"search_products", "search_columns", "get_product", "get_port_contract", "get_context_pack",
+              "get_graph", "get_quality", "get_access_path", "list_domains", "list_terms",
+              "get_term_context", "root_cause_analysis"}
 
 
 def mcp_rpc(c, method, params=None, headers=None):
@@ -1546,13 +1547,13 @@ def agent_client(monkeypatch, public_tree):
         yield c
 
 
-def test_mcp_official_transport_lists_thirteen_tools(agent_client):
+def test_mcp_official_transport_lists_sixteen_tools(agent_client):
     initialized = mcp_rpc(agent_client, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
         "clientInfo": {"name": "offline-tests", "version": "1"}})
     assert initialized["serverInfo"]["name"] == "Data Marketplace"
     tools = mcp_rpc(agent_client, "tools/list")["tools"]
     assert {t["name"] for t in tools} == READ_TOOLS | {"get_write_status", "post_feedback", "report_data_issue", "register_agent_consumer"}
-    assert len(tools) == 13
+    assert len(tools) == 16
     assert all(t["annotations"]["readOnlyHint"] == (t["name"] not in {"post_feedback", "report_data_issue", "register_agent_consumer"}) and
                not t["annotations"]["destructiveHint"] for t in tools)
     req = (APP_DIR / "requirements.txt").read_text()
@@ -1585,6 +1586,7 @@ def test_official_mcp_client_reads_the_context_pack_in_process(agent_client):
 
 @pytest.mark.parametrize("tool,arguments", [
     ("search_products", {"query": "motor_claims_notification", "limit": 1}),
+    ("search_columns", {"query": "notification_id", "limit": 5}),
     ("get_product", {"product_id": "motor_claims_notification"}),
     ("get_port_contract", {"product_id": "motor_claims_notification", "port_id": "notifications"}),
     ("get_context_pack", {"product_id": "motor_claims_notification", "port_id": "notifications"}),
@@ -1592,6 +1594,8 @@ def test_official_mcp_client_reads_the_context_pack_in_process(agent_client):
     ("get_quality", {"product_id": "motor_claims_notification"}),
     ("get_access_path", {"product_id": "motor_claims_notification", "port_id": "notifications"}),
     ("list_domains", {}), ("list_terms", {"query": "notification"}),
+    ("get_term_context", {"term_query": "TERM-CLM-0012"}),
+    ("root_cause_analysis", {"product_id": "claims_reserving_inputs", "max_depth": 4}),
 ])
 def test_mcp_read_tools_return_catalogue_data(agent_client, tool, arguments):
     result = mcp_call(agent_client, tool, arguments)
@@ -1605,8 +1609,14 @@ def test_mcp_unknown_ids_are_errors_or_empty_searches(agent_client, tool):
     if tool == "search_products":
         result = mcp_call(agent_client, tool, {"query": "not_a_product_123456"})
         assert result["structuredContent"]["products"] == []
+    elif tool == "search_columns":
+        result = mcp_call(agent_client, tool, {"query": "not_a_column_123456"})
+        assert result["structuredContent"]["columns"] == []
     elif tool == "list_terms":
         result = mcp_call(agent_client, tool, {"query": "not_a_term_123456"})
+        assert result["structuredContent"]["terms"] == []
+    elif tool == "get_term_context":
+        result = mcp_call(agent_client, tool, {"term_query": "not_a_term_123456"})
         assert result["structuredContent"]["terms"] == []
     else:
         result = mcp_call(agent_client, tool, {"product_id": "not_a_product_123456", "port_id": "unknown"}
@@ -1728,3 +1738,134 @@ def test_agent_descriptions_stay_data_and_invalid_limits_are_audited(agent_clien
         assert agent_client.get("/api/context-pack/motor_claims_notification/notifications", headers=A).status_code == 413
     entries = agent_client.get("/api/agent-audit", headers=A).json()["entries"]
     assert [entry["result_count"] for entry in entries] == [1, 0, 0, 0]
+
+
+def test_mcp_search_columns_matches_filters_and_ranks(agent_client):
+    # Exact column name ranks first and carries port/contract/glossary metadata.
+    res = mcp_call(agent_client, "search_columns", {"query": "notification_id", "domain": "C1", "limit": 10})
+    assert not res.get("isError"), res
+    body = res["structuredContent"]
+    assert body["total_matches"] >= 1 and body["columns"]
+    assert body["columns"][0]["column"] == "notification_id"
+    assert all(c["domain"] == "C1" for c in body["columns"])
+    assert any(c["product_id"] == "motor_claims_notification" and c["port_id"] == "notifications" for c in body["columns"])
+    assert any(t["id"] == "TERM-CLM-0012" for c in body["columns"] for t in c["terms"])
+
+    # Matches semantic_type filter and transformLogic formula search.
+    measures = mcp_call(agent_client, "search_columns", {
+        "query": "lead_time", "semantic_type": "measure", "business_unit": "BU-A", "limit": 10
+    })["structuredContent"]["columns"]
+    assert measures and all(c["semantic_type"] == "measure" and c["business_unit"] == "BU-A" for c in measures)
+
+    # Matches glossary term name (reverse lookup through search_columns).
+    by_term = mcp_call(agent_client, "search_columns", {"query": "Motor FNOL reference", "limit": 10})["structuredContent"]["columns"]
+    assert any(c["product_id"] == "motor_claims_notification" and c["column"] == "notification_id" for c in by_term)
+
+    # Rejects invalid limit bounds and audits result_count cleanly.
+    assert mcp_call(agent_client, "search_columns", {"query": "id", "limit": 0})["isError"]
+    assert mcp_call(agent_client, "search_columns", {"query": "id", "limit": 101})["isError"]
+    entries = agent_client.get("/api/agent-audit", headers=A).json()["entries"]
+    col_entry = next(e for e in entries if e["tool"] == "search_columns" and e["outcome"] == "ok")
+    assert col_entry["result_count"] == len(body["columns"])
+
+
+def test_mcp_get_term_context_resolves_bindings_and_enforces_budget(agent_client):
+    res = mcp_call(agent_client, "get_term_context", {"term_query": "TERM-CLM-0012"})
+    assert not res.get("isError"), res
+    assert len(res["content"][0]["text"].encode("utf-8")) <= 16 * 1024
+    body = res["structuredContent"]
+    assert body["terms"] and body["terms"][0]["id"] == "TERM-CLM-0012"
+    assert body["terms"][0]["bindings_count"] >= len(body["terms"][0]["bindings"]) >= 1
+    assert any(b["scope"] == "column" and b["column"] in {"notification_id", "record_id", "notification_date"}
+               for b in body["terms"][0]["bindings"])
+
+    # Resolves by human term name substring too.
+    by_name = mcp_call(agent_client, "get_term_context", {"term_query": "Motor FNOL reference"})["structuredContent"]
+    assert any(t["id"] == "BU-A-CLM-0042" and any(b["product_id"] == "motor_claims_notification" for b in t["bindings"])
+               for t in by_name["terms"])
+
+    # Broad query stays strictly within the 16 KiB byte budget.
+    broad = mcp_call(agent_client, "get_term_context", {"term_query": "TERM-", "limit": 50})
+    assert not broad.get("isError")
+    assert len(broad["content"][0]["text"].encode("utf-8")) <= 16 * 1024
+
+
+def test_mcp_root_cause_analysis_traces_upstream_parts_and_approved_issues(agent_client):
+    # 1. Multi-hop upstream trace: claims_reserving_inputs <- motor_claims_notification <- policy_master.
+    res = mcp_call(agent_client, "root_cause_analysis", {"product_id": "claims_reserving_inputs", "max_depth": 4})
+    assert not res.get("isError"), res
+    assert len(res["content"][0]["text"].encode("utf-8")) <= 16 * 1024
+    body = res["structuredContent"]
+    assert body["product_id"] == "claims_reserving_inputs"
+    assert body["upstream_checked"] >= 2
+    # Upstream causes must rank ahead of depth-0 symptoms.
+    upstream_causes = [c for c in body["causes"] if c["hop_distance"] > 0]
+    assert upstream_causes, body["causes"]
+    assert body["causes"][0]["hop_distance"] > 0
+    assert any(c["product_id"] == "motor_claims_notification" and c["port_id"] == "notifications"
+               and c["kind"] == "quality_failure" and "incident_date" in c["details"]["failed_columns"]
+               for c in upstream_causes)
+    assert any(c["product_id"] == "policy_master" and c["kind"] == "sla_breach" and c["hop_distance"] == 2
+               for c in upstream_causes)
+
+    # 2. Global domain product with failing/due/late/missing BU parts.
+    group_rca = mcp_call(agent_client, "root_cause_analysis", {"product_id": "claims_notification_group"})["structuredContent"]
+    assert any(c["kind"] == "part_conformance" and c["details"]["bu"] == "BU-D" and c["severity"] == "critical"
+               for c in group_rca["causes"])
+    assert any(c["kind"] == "part_delivery" and c["details"]["bu"] == "BU-F" and c["details"]["status"] == "missing"
+               for c in group_rca["causes"])
+
+    # 3. Port-scoped analysis on a passing port skips sibling port failures.
+    kpi_rca = mcp_call(agent_client, "root_cause_analysis", {
+        "product_id": "motor_claims_notification", "port_id": "notification_kpis"
+    })["structuredContent"]
+    assert not any(c["product_id"] == "motor_claims_notification" and c.get("port_id") == "notifications"
+                   for c in kpi_rca["causes"])
+
+    # 4. Approved data_issue writes surface in RCA; pending/rejected writes do NOT.
+    pending_issue = mcp_call(agent_client, "report_data_issue", {
+        "product_id": "motor_claims_notification", "port_id": "notifications",
+        "summary": "Unapproved pending issue must not leak into RCA", "rule_id": "freshness",
+    })["structuredContent"]["write_id"]
+    approved_issue = mcp_call(agent_client, "report_data_issue", {
+        "product_id": "motor_claims_notification", "port_id": "notifications",
+        "summary": "Upstream partner feed delayed by 3 hours", "rule_id": "timeliness",
+    })["structuredContent"]["write_id"]
+    approve_resp = agent_client.post(f"/api/agent-writes/{approved_issue}/approve", json={"note": "Confirmed"}, headers=A)
+    assert approve_resp.status_code == 200
+    after_rca = mcp_call(agent_client, "root_cause_analysis", {"product_id": "claims_reserving_inputs"})["structuredContent"]
+    assert any(c["kind"] == "data_issue" and c["details"]["write_id"] == approved_issue
+               and c["product_id"] == "motor_claims_notification" for c in after_rca["causes"])
+    assert all(c.get("details", {}).get("write_id") != pending_issue for c in after_rca["causes"])
+
+    # 5. Bounds and unknown port checks.
+    assert mcp_call(agent_client, "root_cause_analysis", {"product_id": "motor_claims_notification", "port_id": "unknown"})["isError"]
+    assert mcp_call(agent_client, "root_cause_analysis", {"product_id": "motor_claims_notification", "max_depth": 0})["isError"]
+    assert mcp_call(agent_client, "root_cause_analysis", {"product_id": "motor_claims_notification", "max_depth": 6})["isError"]
+
+
+def test_mcp_column_term_and_rca_respect_caller_visibility_in_registry_mode(registry_client, registry_rows):
+    c, _ = registry_client()
+    hidden_id = registry_rows["products"][0]["id"]
+    domain_id = registry_rows["products"][1]["id"]
+    with c:
+        # User A sees both the domain product and its failing BU-A source part.
+        rca_a = mcp_call(c, "root_cause_analysis", {"product_id": domain_id, "max_depth": 4}, USER_TOKEN)["structuredContent"]
+        assert any(cause["product_id"] == hidden_id and cause["hop_distance"] == 1 for cause in rca_a["causes"])
+
+        # Remove the BU-A source product from User B's visible rows (simulating UC row-level filtering).
+        registry_rows["products"] = [r for r in registry_rows["products"] if r["id"] != hidden_id]
+        other_headers = {"x-forwarded-user": "user-b", "x-forwarded-access-token": "user-b"}
+
+        # Hidden product columns and term bindings must not appear for User B.
+        cols = mcp_call(c, "search_columns", {"query": "", "limit": 100}, other_headers)["structuredContent"]["columns"]
+        assert cols and all(col["product_id"] != hidden_id for col in cols)
+        terms = mcp_call(c, "get_term_context", {"term_query": "", "limit": 50}, other_headers)["structuredContent"]["terms"]
+        assert all(b["product_id"] != hidden_id for t in terms for b in t["bindings"])
+
+        # Upstream hidden product must increment masked_upstream_count and NEVER leak its id, name or failures.
+        rca_b = mcp_call(c, "root_cause_analysis", {"product_id": domain_id, "max_depth": 4}, other_headers)["structuredContent"]
+        assert rca_b["masked_upstream"] is True and rca_b["masked_upstream_count"] >= 1
+        dumped = json.dumps(rca_b)
+        assert hidden_id not in dumped
+        assert "Published from the registry" not in dumped

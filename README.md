@@ -67,13 +67,13 @@ Enterprises already spend years authoring ODPS data products and ODCS contracts.
 ```
 
 - **Native Unity Catalog and Genie Ontology.** CI/CD compiles stable contract metadata (tables, metric views, domains, certifications and keys) into Unity Catalog so Genie One reads governed semantics natively. Global data products assembled across business units bring harmonized schemas, globally unique IDs and clear domain ownership straight into Genie Ontology.
-- **Live operational context via `/mcp` and Unity Gateway.** The app serves 13 stateless Streamable HTTP MCP tools at `/mcp` (and `/mcp/`, with server-level `instructions` guiding agents to read contracts before querying SQL). Register `/mcp` behind a Unity Gateway MCP Service pinned to the nine read-only tools for shared agents in Genie One and AI Playground, or connect coding agents (Genie Code, Claude Code, Cursor) directly on behalf of the signed-in user (OBO).
+- **Live operational context via `/mcp` and Unity Gateway.** The app serves 16 stateless Streamable HTTP MCP tools at `/mcp` (and `/mcp/`, with server-level `instructions` guiding agents to read contracts before querying SQL). Register `/mcp` behind a Unity Gateway MCP Service pinned to the twelve read-only tools for shared agents in Genie One and AI Playground, or connect coding agents (Genie Code, Claude Code, Cursor) directly on behalf of the signed-in user (OBO).
 - **Human-gated writes without an agent registry.** MCP is the interface: no agent cards or separate grant layer. Every call runs with the signed-in person's Unity Catalog visibility. Write tools propose changes that wait in **My tasks** (`#/tasks`) with attribution (`via <client> for <user>`), PII/credential guards on issue evidence, owner triage and hide controls, and zero data-access grants.
 - **Optional knowledge graph ([OntoBricks](https://github.com/databrickslabs/ontobricks)).** When a domain needs formal OWL classes, SHACL validation or multi-hop entity traversal, OntoBricks binds directly to the same contracted output ports and runs side by side in Genie One.
 
 | Category | MCP tools | Behaviour |
 | --- | --- | --- |
-| **Read (9)** | `search_products`, `get_product`, `get_port_contract`, `get_context_pack`, `get_graph`, `get_quality`, `get_access_path`, `list_domains`, `list_terms` | Read-only metadata, live DQ/SLA, lineage, access paths and compact 16 KiB context packs (`sample_query` supports SQL, metric views and `ai_query` models). |
+| **Read (12)** | `search_products`, `search_columns`, `get_product`, `get_port_contract`, `get_context_pack`, `get_graph`, `get_quality`, `get_access_path`, `list_domains`, `list_terms`, `get_term_context`, `root_cause_analysis` | Read-only metadata, column and glossary reverse-lookup, upstream root-cause analysis, live DQ/SLA, lineage, access paths and compact 16 KiB context packs (`sample_query` supports SQL, metric views and `ai_query` models). |
 | **Status (1)** | `get_write_status` | Reads the status of a write proposed on behalf of the signed-in person. |
 | **Human-gated writes (3)** | `post_feedback`, `report_data_issue`, `register_agent_consumer` | Creates a `pending` row in Lakebase (`marketplace.agent_writes`). Nothing appears on a product until the named person approves in My tasks. |
 
@@ -108,7 +108,7 @@ The bundle creates a Lakebase project that suspends after five idle minutes. Rev
 
 To show a registry instead of the sample data, deploy in registry mode: the app then reads the registry's Delta tables as the signed-in user through a SQL warehouse. The [server guide](app/README.md) lists the settings.
 
-Agents read and interact with the same catalogue through the app's MCP endpoint, `/mcp`: 13 tools (nine read-only tools including a per-port context pack, `get_write_status`, plus three human-gated writes for feedback, data issues and consumer registration that wait for the signed-in person's approval in My tasks and never grant data access). Server instructions and `/mcp/` compatibility work with Genie One via Unity Gateway MCP Services as well as direct OBO clients. See [For agents: MCP](app/README.md#for-agents-mcp).
+Agents read and interact with the same catalogue through the app's MCP endpoint, `/mcp`: 16 tools (twelve read-only tools including column search, glossary term reverse-lookup, upstream root-cause analysis and a per-port context pack, `get_write_status`, plus three human-gated writes for feedback, data issues and consumer registration that wait for the signed-in person's approval in My tasks and never grant data access). Server instructions and `/mcp/` compatibility work with Genie One via Unity Gateway MCP Services as well as direct OBO clients. See [For agents: MCP](app/README.md#for-agents-mcp).
 
 ## See it end to end
 

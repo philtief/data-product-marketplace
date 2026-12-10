@@ -257,6 +257,21 @@ label { font-weight: 500; }
 .workspace-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; margin-bottom: 8px; flex-wrap: wrap; }
 .workspace-title h2 { font-size: var(--lead); }
 .directory-head-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.directory-mode-switch { display: inline-flex; border: 1px solid var(--rule); border-radius: var(--radius-control); overflow: hidden; background: var(--panel); }
+.directory-mode-switch button { border: 0; border-radius: 0; min-height: 30px; padding: 4px 10px; font-size: var(--small); background: transparent; color: var(--secondary); font-weight: 500; }
+.directory-mode-switch button + button { border-left: 1px solid var(--rule); }
+.directory-mode-switch button[aria-pressed="true"] { background: var(--petrol); color: var(--panel); }
+.directory-mode-switch button:hover:not([aria-pressed="true"]) { background: var(--hover-wash); color: var(--ink); }
+.column-row .column-top { align-items: baseline; flex-wrap: wrap; gap: 6px 8px; }
+.column-name-link { font-weight: 600; text-decoration: none; color: var(--ink); }
+.column-name-link:hover { text-decoration: underline; }
+.column-name-link code { font-size: var(--meta); color: var(--petrol); }
+.column-type { font-size: var(--small); color: var(--secondary); }
+.column-quality { margin-left: auto; font-size: var(--small); }
+.column-meta { align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.column-product-label { font-weight: 500; color: var(--ink); }
+.column-term-pill { font-size: var(--small); line-height: 1.25; padding: 2px 6px; border: 1px solid var(--rule); border-radius: var(--radius-small); background: var(--paper); color: var(--secondary); max-width: 100%; overflow-wrap: anywhere; }
+.column-desc { margin: 4px 0 0; font-size: var(--small); color: var(--secondary); line-height: 1.35; }
 .directory-sort { display: inline-flex; align-items: center; gap: 8px; font-size: var(--small); color: var(--secondary); font-weight: 400; }
 .directory-sort select { min-height: 32px; padding: 4px 8px; font-size: var(--small); color: var(--ink); }
 .plan-key { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: var(--small); }
@@ -492,6 +507,17 @@ tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-pan
 .contract-section h3 { margin: 20px 0 8px; font-size: var(--normal); }
 .contract-table td, .contract-table th { padding: 8px 8px; }
 .contract-table code { white-space: normal; }
+.contract-table tr.is-highlighted-column td { background: var(--lit-wash); border-top: 1px solid var(--petrol); border-bottom: 1px solid var(--petrol); }
+.contract-table tr.is-highlighted-column td:first-child { border-left: 1px solid var(--petrol); }
+.contract-table tr.is-highlighted-column td:last-child { border-right: 1px solid var(--petrol); }
+.contract-table tr.is-highlighted-column td:first-child code { color: var(--petrol); font-weight: 700; }
+.term-lookup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.term-lookup-head h3 { margin: 0; }
+.term-lookup-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.term-lookup-controls input[type="search"] { min-height: 32px; padding: 4px 10px; font-size: var(--small); border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--panel); color: var(--ink); min-width: 220px; max-width: 100%; }
+.term-bindings-detail td { background: var(--paper); padding: 10px 12px; }
+.term-binding-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: var(--small); }
+.term-binding-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .term-link { border-radius: var(--radius-small); display: inline-block; font-size: var(--small); text-decoration: underline; border: 1px solid var(--rule); padding: 4px 4px; margin: 4px 4px 4px 0; white-space: nowrap; }
 .quality-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
 .rule-row { border-bottom: 1px solid var(--rule); padding: 8px 0; display: flex; gap: 8px; font-size: var(--meta); }

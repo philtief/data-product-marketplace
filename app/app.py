@@ -829,9 +829,10 @@ class AgentDecisionInput(BaseModel):
 MCP_INSTRUCTIONS = (
     "Live source of truth for data products, ODPS and ODCS contracts, schemas, business terms, "
     "metric formulas, usage limitations, quality results, lineage, and access paths. "
-    "Before writing SQL or answering questions about a data product, call search_products and "
-    "get_context_pack (or get_product, get_quality, get_graph) so you use its published purpose, "
-    "limitations, formulas, approved code values, and join hints instead of guessing from table names. "
+    "Before writing SQL or answering questions about a data product, call search_products, "
+    "search_columns, get_term_context, and get_context_pack (or get_product, get_quality, get_graph, "
+    "root_cause_analysis) so you use its published purpose, limitations, formulas, approved code values, "
+    "and join hints instead of guessing from table names. "
     "Write tools propose changes for the signed-in person to approve in My tasks (#/tasks) and grant no data access."
 )
 
@@ -880,7 +881,7 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
                 # All tools have a dict output schema. Use compact JSON for the
                 # text twin too, so a context pack respects its byte budget on MCP.
                 payload = result.structured_content
-                count = next((len(payload[key]) for key in ("products", "domains", "terms", "nodes", "ports")
+                count = next((len(payload[key]) for key in ("products", "columns", "domains", "terms", "nodes", "ports", "causes")
                               if isinstance(payload.get(key), list)), 1)
                 metadata["outcome"] = "ok"
                 return CallToolResult(content=[TextContent(type="text", text=json.dumps(
@@ -1067,6 +1068,402 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
             for port in product["spec"].get("outputPorts", []):
                 collect(contract_of(current, product["spec"]["id"], port["id"])["doc"])
         return {"terms": [terms[url] for url in sorted(terms)]}
+
+    def iter_properties(items, prefix=""):
+        for prop in items or []:
+            if not isinstance(prop, dict):
+                continue
+            name = prop.get("name", "")
+            full_name = f"{prefix}.{name}" if prefix and name else name
+            yield full_name, prop
+            if isinstance(prop.get("properties"), list):
+                yield from iter_properties(prop["properties"], full_name)
+
+    def extract_terms(current, definitions):
+        glossary = current.get("glossary_terms", {})
+        found = []
+        for definition in definitions or []:
+            if not isinstance(definition, dict):
+                continue
+            url = definition.get("url", "")
+            if not url:
+                continue
+            term_id = url.rstrip("/").split("/")[-2] if "/" in url else url
+            found.append({
+                "id": term_id,
+                "name": glossary.get(term_id, definition.get("description", term_id)),
+                "type": definition.get("type", "glossary"),
+                "url": url,
+                **({"description": definition["description"]} if definition.get("description") else {}),
+            })
+        return found
+
+    def port_kind_and_location(port, doc, reg):
+        props = {p["property"]: p["value"] for p in port.get("customProperties", []) if p.get("vendor") == "data-marketplace"}
+        server = next(iter(doc.get("servers", [])), {})
+        kind = props.get("portKind") or {
+            "tables": "table", "views": "view", "metricViews": "metric_view", "files": "volume", "models": "model",
+            "functions": "function", "vectorIndexes": "vector_index", "mcpServices": "mcp_service",
+            "shares": "share", "topics": "topic",
+        }.get(port.get("type"), port.get("type"))
+        first_schema = next(iter(doc.get("schema", [])), {})
+        location = props.get("location") or props.get("securable") or server.get("location") or ".".join(
+            str(value) for value in (server.get("catalog") or server.get("database") or server.get("project"),
+                                     server.get("schema") or server.get("dataset"),
+                                     first_schema.get("physicalName") or first_schema.get("name")) if value)
+        return kind, location
+
+    def fit_budget(payload, list_key, max_bytes=16 * 1024):
+        def size():
+            return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+        if size() <= max_bytes:
+            return payload
+        payload["truncated"] = True
+        items = payload[list_key]
+        while items and size() > max_bytes:
+            items.pop()
+        return payload
+
+    @read_tool()
+    async def search_columns(query: str, ctx: Context, domain: str | None = None,
+                             business_unit: str | None = None, semantic_type: str | None = None,
+                             classification: str | None = None,
+                             limit: Annotated[int, Field(ge=1, le=100)] = 20) -> dict[str, Any]:
+        """Search visible output port columns by name, business name, synonyms, formula, description or glossary term."""
+        current = await snapshot(ctx)
+        needle = query.strip().lower()
+        ranked = []
+        for product in current["products"]:
+            spec, reg = product["spec"], product["registry"]
+            if domain and spec.get("domain", "").lower() != domain.lower():
+                continue
+            if business_unit and spec.get("tenant", "").lower() != business_unit.lower():
+                continue
+            stand_code = f"{spec.get('domain')}·{reg.get('aisle', 0):02}·{reg.get('stand', 0):02}"
+            for port in spec.get("outputPorts", []):
+                contract = current["contracts"].get(port.get("contractId"))
+                if contract is None:
+                    continue
+                doc, creg = contract["doc"], contract.get("registry", {})
+                kind, location = port_kind_and_location(port, doc, reg)
+                prop_results = creg.get("property_results", {})
+                for table in doc.get("schema", []):
+                    for col_name, prop in iter_properties(table.get("properties", [])):
+                        if semantic_type and (prop.get("semanticType") or "").lower() != semantic_type.lower():
+                            continue
+                        if classification and (prop.get("classification") or "").lower() != classification.lower():
+                            continue
+                        terms = extract_terms(current, prop.get("authoritativeDefinitions"))
+                        if needle:
+                            name_l = col_name.lower()
+                            short_l = prop.get("name", "").lower()
+                            bname_l = (prop.get("businessName") or "").lower()
+                            raw_syn = prop.get("synonyms")
+                            syn_text = " ".join(raw_syn).lower() if isinstance(raw_syn, list) else str(raw_syn or "").lower()
+                            term_text = " ".join(f"{t['id']} {t['name']} {t['url']} {t.get('description', '')}" for t in terms).lower()
+                            desc_text = f"{prop.get('description', '')} {prop.get('transformLogic', '')}".lower()
+                            if needle in {name_l, short_l}:
+                                rank = 0
+                            elif name_l.startswith(needle) or short_l.startswith(needle):
+                                rank = 1
+                            elif needle in name_l or needle in bname_l or needle in syn_text or needle in term_text:
+                                rank = 2
+                            elif needle in desc_text:
+                                rank = 3
+                            else:
+                                continue
+                        else:
+                            rank = 3
+                        entry = {
+                            "column": col_name,
+                            **({"business_name": prop["businessName"]} if prop.get("businessName") else {}),
+                            "logical_type": prop.get("logicalType"),
+                            **({"semantic_type": prop["semanticType"]} if prop.get("semanticType") else {}),
+                            "classification": prop.get("classification"),
+                            "description": prop.get("description", ""),
+                            **({"transform_logic": prop["transformLogic"]} if prop.get("transformLogic") else {}),
+                            "quality": prop_results.get(prop.get("name"), prop_results.get(col_name, "no_rule")),
+                            "terms": [{"id": t["id"], "name": t["name"], "url": t["url"]} for t in terms],
+                            "product_id": spec["id"],
+                            "product_name": spec.get("name"),
+                            "stand_code": stand_code,
+                            "domain": spec.get("domain"),
+                            "business_unit": spec.get("tenant"),
+                            "port_id": port["id"],
+                            "port_name": port.get("name"),
+                            "port_kind": kind,
+                            "location": location,
+                        }
+                        ranked.append((rank, stand_code, port["id"], col_name, entry))
+        ranked.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        payload = {"columns": [item[4] for item in ranked[:limit]], "total_matches": len(ranked)}
+        return fit_budget(payload, "columns")
+
+    @read_tool()
+    async def get_term_context(term_query: str, ctx: Context,
+                               limit: Annotated[int, Field(ge=1, le=50)] = 20) -> dict[str, Any]:
+        """Resolve glossary terms by ID, name or URL to all visible bound products, ports, columns, formulas and quality status."""
+        current = await snapshot(ctx)
+        needle = term_query.strip().lower()
+        indexed: dict[str, dict[str, Any]] = {}
+
+        def add_binding(definitions, binding):
+            for term in extract_terms(current, definitions):
+                entry = indexed.setdefault(term["url"], {
+                    "id": term["id"],
+                    "name": term["name"],
+                    "url": term["url"],
+                    **({"description": term["description"]} if term.get("description") else {}),
+                    "bindings": [],
+                })
+                if term.get("description") and not entry.get("description"):
+                    entry["description"] = term["description"]
+                entry["bindings"].append(binding)
+
+        for product in current["products"]:
+            spec, reg = product["spec"], product["registry"]
+            stand_code = f"{spec.get('domain')}·{reg.get('aisle', 0):02}·{reg.get('stand', 0):02}"
+            base = {"product_id": spec["id"], "product_name": spec.get("name"), "stand_code": stand_code,
+                    "domain": spec.get("domain"), "business_unit": spec.get("tenant")}
+            add_binding(spec.get("authoritativeDefinitions"), {"scope": "product", **base})
+            for port in spec.get("outputPorts", []):
+                contract = current["contracts"].get(port.get("contractId"))
+                if contract is None:
+                    continue
+                doc, creg = contract["doc"], contract.get("registry", {})
+                prop_results = creg.get("property_results", {})
+                port_base = {**base, "port_id": port["id"], "port_name": port.get("name")}
+                add_binding(port.get("authoritativeDefinitions"), {"scope": "port", **port_base})
+                add_binding(doc.get("authoritativeDefinitions"), {"scope": "port", **port_base})
+                for table in doc.get("schema", []):
+                    for col_name, prop in iter_properties(table.get("properties", [])):
+                        add_binding(prop.get("authoritativeDefinitions"), {
+                            "scope": "column",
+                            **port_base,
+                            "column": col_name,
+                            "logical_type": prop.get("logicalType"),
+                            **({"semantic_type": prop["semanticType"]} if prop.get("semanticType") else {}),
+                            **({"transform_logic": prop["transformLogic"]} if prop.get("transformLogic") else {}),
+                            "quality": prop_results.get(prop.get("name"), prop_results.get(col_name, "no_rule")),
+                        })
+
+        matched = []
+        for entry in indexed.values():
+            haystack = f"{entry['id']} {entry['name']} {entry['url']} {entry.get('description', '')}".lower()
+            if needle and needle not in haystack:
+                continue
+            rank = 0 if needle and needle == entry["id"].lower() else (
+                1 if needle and needle == entry["name"].lower() else 2)
+            bindings = sorted(entry["bindings"], key=lambda b: (b["stand_code"], b.get("port_id", ""), b.get("column", "")))
+            matched.append((rank, entry["id"], entry["url"], {
+                **{k: v for k, v in entry.items() if k != "bindings"},
+                "bindings_count": len(bindings),
+                "bindings": bindings,
+            }))
+        matched.sort(key=lambda item: (item[0], item[1], item[2]))
+        selected = [item[3] for item in matched[:limit]]
+        payload: dict[str, Any] = {"terms": selected, "total_terms": len(matched)}
+        max_bytes = 16 * 1024
+
+        def size():
+            return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+        if size() > max_bytes:
+            payload["truncated"] = True
+            # First trim bindings evenly from largest binding lists while preserving matched terms.
+            while size() > max_bytes:
+                largest = max(payload["terms"], key=lambda t: len(t["bindings"]), default=None)
+                if largest is None or len(largest["bindings"]) <= 1:
+                    break
+                largest["bindings"].pop()
+            while payload["terms"] and size() > max_bytes:
+                payload["terms"].pop()
+        return payload
+
+    @read_tool()
+    async def root_cause_analysis(product_id: str, ctx: Context, port_id: str | None = None,
+                                  max_depth: Annotated[int, Field(ge=1, le=5)] = 4) -> dict[str, Any]:
+        """Trace upstream lineage, contract failures, SLA breaches, BU part conformance and approved data issues."""
+        current = await snapshot(ctx)
+        target = product_of(current, product_id)
+        if port_id is not None:
+            contract_of(current, product_id, port_id)
+        products = {p["spec"]["id"]: p for p in current["products"]}
+        non_product_nodes = {n["id"] for n in current.get("lineage_nodes", []) if n.get("kind") not in {"product", "masked"}}
+        explicit_masked = {n["id"] for n in current.get("lineage_nodes", []) if n.get("kind") == "masked"}
+
+        upstream_map: dict[str, list[tuple[str, str | None, str | None]]] = {}
+        for edge in current.get("lineage_edges", []):
+            src, _, src_port = edge["from"].partition("/")
+            dst, _, dst_port = edge["to"].partition("/")
+            upstream_map.setdefault(dst, []).append((src, src_port or None, dst_port or None))
+        for pid, prod in products.items():
+            seen_sources = {src for src, _, _ in upstream_map.get(pid, [])}
+            for inp in prod["spec"].get("inputPorts", []):
+                src = inp.get("name")
+                if src and src not in seen_sources:
+                    upstream_map.setdefault(pid, []).append((src, None, None))
+                    seen_sources.add(src)
+            for part in prod["registry"].get("parts", []):
+                src = part.get("source_product")
+                if src and src not in seen_sources:
+                    upstream_map.setdefault(pid, []).append((src, None, None))
+                    seen_sources.add(src)
+
+        visited: dict[str, tuple[int, list[str]]] = {product_id: (0, [product_id])}
+        port_scope: dict[str, set[str] | None] = {product_id: {port_id} if port_id else None}
+        masked_upstream_ids: set[str] = set()
+        queue = deque([(product_id, 0, [product_id])])
+
+        while queue:
+            curr_id, depth, path = queue.popleft()
+            if depth >= max_depth:
+                continue
+            for src_id, src_port, dst_port in upstream_map.get(curr_id, []):
+                if curr_id == product_id and port_id and dst_port and dst_port != port_id:
+                    continue
+                if src_id in products:
+                    if src_id not in visited:
+                        visited[src_id] = (depth + 1, [src_id] + path)
+                        port_scope[src_id] = {src_port} if src_port else None
+                        queue.append((src_id, depth + 1, [src_id] + path))
+                    else:
+                        if src_port is None:
+                            port_scope[src_id] = None
+                        elif port_scope.get(src_id) is not None:
+                            port_scope[src_id].add(src_port)
+                elif src_id in explicit_masked or src_id not in non_product_nodes:
+                    masked_upstream_ids.add(src_id)
+
+        approved_issues: dict[str, list[dict]] = {}
+        for write in await run_in_threadpool(agent_store.list_writes):
+            if write.get("status") == "approved" and write.get("kind") == "data_issue":
+                approved_issues.setdefault(write["product_id"], []).append(write)
+
+        causes = []
+        for pid, (hop, path) in visited.items():
+            prod = products[pid]
+            spec, reg = prod["spec"], prod["registry"]
+            stand_code = f"{spec.get('domain')}·{reg.get('aisle', 0):02}·{reg.get('stand', 0):02}"
+            owner = spec.get("team", {}).get("name")
+            allowed_ports = port_scope.get(pid)
+            base_cause = {
+                "product_id": pid,
+                "product_name": spec.get("name"),
+                "stand_code": stand_code,
+                "owner": owner,
+                "hop_distance": hop,
+                "path": path,
+            }
+
+            # 1. Output port contract CI / quality / column failures.
+            for port in spec.get("outputPorts", []):
+                if allowed_ports is not None and port["id"] not in allowed_ports:
+                    continue
+                contract = current["contracts"].get(port.get("contractId"))
+                if contract is None:
+                    continue
+                creg = contract.get("registry", {})
+                ci = creg.get("ci", {})
+                failed_dims = sorted(dim for dim, status in creg.get("quality_results", {}).items()
+                                     if str(status).lower() in {"fail", "failed"})
+                failed_cols = sorted(col for col, status in creg.get("property_results", {}).items()
+                                     if str(status).lower() in {"fail", "failed"})
+                ci_failed = str(ci.get("status", "")).lower() in {"fail", "failed"}
+                if ci_failed or failed_dims or failed_cols:
+                    details = {"ci_status": ci.get("status"), "checked_at": ci.get("checked_at"),
+                               "failed_dimensions": failed_dims, "failed_columns": failed_cols}
+                    parts_summary = []
+                    if failed_dims:
+                        parts_summary.append(f"dimensions {', '.join(failed_dims)}")
+                    if failed_cols:
+                        parts_summary.append(f"columns {', '.join(failed_cols)}")
+                    summary_text = f"Contract check failed on port {port['id']}" + (
+                        f" ({'; '.join(parts_summary)})" if parts_summary else "")
+                    causes.append({**base_cause, "port_id": port["id"], "kind": "quality_failure",
+                                   "severity": "critical", "summary": summary_text, "details": details})
+
+            # 2. Product SLA health.
+            health = reg.get("health", {})
+            sla = str(health.get("sla", "")).lower()
+            if sla in {"breached", "at_risk"}:
+                causes.append({
+                    **base_cause,
+                    "kind": "sla_breach",
+                    "severity": "critical" if sla == "breached" else "warning",
+                    "summary": f"Product SLA is {sla} (freshness {health.get('freshness_hours')}h, completeness {health.get('completeness_pct')}%)",
+                    "details": {k: health.get(k) for k in ("sla", "freshness_hours", "completeness_pct", "dq_score") if k in health},
+                })
+
+            # 3. Global domain product BU parts (conformance + delivery status).
+            for part in reg.get("parts", []):
+                src = part.get("source_product")
+                visible_src = src if src in products else None
+                if src and not visible_src:
+                    masked_upstream_ids.add(src)
+                conf = current["contracts"].get(part.get("contract_id"), {}).get("registry", {}).get("conformance", {})
+                conf_status = str(conf.get("status", "")).lower() if isinstance(conf, dict) else str(conf).lower()
+                if conf_status in {"fails", "failed", "due"}:
+                    reason = conf.get("reason") if isinstance(conf, dict) else None
+                    causes.append({
+                        **base_cause,
+                        "kind": "part_conformance",
+                        "severity": "critical" if conf_status in {"fails", "failed"} else "warning",
+                        "summary": f"{part.get('bu')} part conformance is {conf_status}" + (f": {reason}" if reason else ""),
+                        "details": {"bu": part.get("bu"), "conformance": conf_status,
+                                    **({"reason": reason} if reason else {}),
+                                    **({"source_product": visible_src} if visible_src else {})},
+                    })
+                part_status = str(part.get("status", "")).lower()
+                if part_status in {"missing", "late"}:
+                    causes.append({
+                        **base_cause,
+                        "kind": "part_delivery",
+                        "severity": "critical" if part_status == "missing" else "warning",
+                        "summary": f"{part.get('bu')} part delivery is {part_status} (SLA: {part.get('sla')})",
+                        "details": {"bu": part.get("bu"), "status": part_status, "last_delivery": part.get("last_delivery"),
+                                    "sla": part.get("sla"),
+                                    **({"source_product": visible_src} if visible_src else {})},
+                    })
+
+            # 4. Approved open data issues reported via MCP.
+            for issue in approved_issues.get(pid, []):
+                if allowed_ports is not None and issue.get("port_id") and issue["port_id"] not in allowed_ports:
+                    continue
+                payload_i = issue.get("payload", {})
+                causes.append({
+                    **base_cause,
+                    **({"port_id": issue["port_id"]} if issue.get("port_id") else {}),
+                    "kind": "data_issue",
+                    "severity": "warning",
+                    "summary": payload_i.get("summary", "Approved data issue"),
+                    "details": {"write_id": issue["id"], "rule_id": payload_i.get("rule_id"),
+                                "decided_at": issue.get("decided_at")},
+                })
+
+        kind_order = {"quality_failure": 0, "part_conformance": 1, "part_delivery": 2, "sla_breach": 3, "data_issue": 4}
+        causes.sort(key=lambda c: (
+            0 if c["hop_distance"] > 0 else 1,
+            0 if c["severity"] == "critical" else 1,
+            -c["hop_distance"],
+            kind_order.get(c["kind"], 9),
+            c["product_id"],
+            c.get("port_id", ""),
+        ))
+        target_health = target["registry"].get("health", {})
+        result = {
+            "product_id": product_id,
+            **({"port_id": port_id} if port_id else {}),
+            "max_depth": max_depth,
+            "target_health": {k: target_health.get(k) for k in ("sla", "freshness_hours", "completeness_pct", "dq_score")
+                              if k in target_health},
+            "causes": causes,
+            "upstream_checked": len(visited) - 1,
+            "masked_upstream": bool(masked_upstream_ids),
+            "masked_upstream_count": len(masked_upstream_ids),
+        }
+        return fit_budget(result, "causes")
 
     @read_tool()
     async def get_write_status(write_id: str, ctx: Context) -> dict[str, Any]:
