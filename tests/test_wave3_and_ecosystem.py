@@ -15,10 +15,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "app"))
 
 import app as server  # noqa: E402
+import compile_uc_semantics as cus  # noqa: E402
 import contract_thresholds as ct  # noqa: E402
 import github_pr as ghpr  # noqa: E402
 import notify_alerts as na  # noqa: E402
 import openlineage_to_uc as oluc  # noqa: E402
+import rollup_lineage as rl  # noqa: E402
 
 
 A = {"X-Forwarded-User": "user-a", "X-Forwarded-Email": "a@example.com"}
@@ -127,6 +129,30 @@ def test_alert_fanout_walks_downstream_masks_hidden_dedupes_and_signs_hmac():
     receipts = na.dispatch_webhooks(planned, dry_run=False, transport=lambda url, body, hdrs: (sent_urls.append(url) or 200))
     assert len(receipts) == 2 and all(r["status"] == "sent" for r in receipts)
 
+    # Hidden upstream source product must never leak via event_id, dedupe_key, title or summary; omitted scope fails closed
+    masked_events = [
+        {"id": "secret_upstream_prod:breach", "product_id": "secret_upstream_prod", "port_id": "secret_port",
+         "severity": "critical", "title": "secret_upstream_prod failed", "summary": "Failure inside secret_upstream_prod"},
+    ]
+    masked_edges = [{"from": "secret_upstream_prod/secret_port", "to": "prod_b/in"}]
+    masked_subs = [
+        {"id": "sub-bu-b", "url": "https://hooks.example/bu-b", "kind": "slack", "products": ["prod_b"],
+         "visible_products": ["prod_b"], "notify_downstream": True},
+        {"id": "sub-no-scope", "url": "https://hooks.example/none", "kind": "generic", "products": ["prod_b"]},
+    ]
+    masked_planned = na.plan_alert_fanout(
+        masked_events,
+        {"secret_upstream_prod": {"owner": "team_secret"}, "prod_b": {"owner": "team_b"}},
+        masked_edges,
+        masked_subs,
+        as_of=datetime(2026, 12, 10, 12, 0, tzinfo=UTC),
+    )
+    assert len(masked_planned) == 1, "Subscription without visible_products must fail closed"
+    body = masked_planned[0]["body_bytes"]
+    assert "secret_upstream_prod" not in body and "secret_port" not in body
+    assert "dedupe_key" not in masked_planned[0]["payload"]["metadata"]
+    assert masked_planned[0]["payload"]["metadata"]["event_id"].startswith("masked:")
+
 
 # ── Announcements, Incidents & Product Request Intake in app/app.py ────────────
 
@@ -180,6 +206,17 @@ def test_incident_lifecycle_and_product_request_intake_api(monkeypatch):
                      json={"status": "acknowledged", "assignee": "bu_a_claims_stewards"}, headers=A)
         assert ack.status_code == 200 and ack.json()["status"] == "acknowledged"
 
+        # Unrelated viewer B cannot transition another user's incident
+        assert c.post(f"/api/incidents/{inc_id}/transition", json={"status": "resolved"}, headers=B).status_code == 403
+        # Invalid source_write_id rejected
+        bad_inc = c.post(
+            "/api/incidents",
+            json={"product_id": "motor_claims_notification", "title": "Bad ref", "severity": "warning",
+                  "source_write_id": "nonexistent-write-id"},
+            headers=A,
+        )
+        assert bad_inc.status_code == 400
+
         resolved = c.post(
             f"/api/incidents/{inc_id}/transition",
             json={"status": "resolved", "root_cause_category": "upstream_etl", "resolution_note": "Backfilled partition"},
@@ -211,11 +248,15 @@ def test_incident_lifecycle_and_product_request_intake_api(monkeypatch):
         gdo_list = c.get("/api/product-requests", headers={**B, "X-Forwarded-Access-Token": "gdo-tok"}).json()
         assert gdo_list["scope"] == "all" and len(gdo_list["requests"]) == 1
 
-        # Data Office triages request; non-owner B cannot
+        # Non-Data-Office requester cannot self-triage; Data Office can; unrelated user B cannot
+        assert c.patch(f"/api/product-requests/{req_id}", json={"status": "triaged"}, headers=A).status_code == 403
         assert c.patch(f"/api/product-requests/{req_id}", json={"status": "triaged"}, headers=B).status_code == 403
         patched = c.patch(f"/api/product-requests/{req_id}", json={"status": "triaged", "note": "Assigned to R1"},
                           headers={**B, "X-Forwarded-Access-Token": "gdo-tok"})
         assert patched.status_code == 200 and patched.json()["status"] == "triaged"
+        # Requester may still withdraw (declined)
+        withdrawn = c.patch(f"/api/product-requests/{req_id}", json={"status": "declined"}, headers=A)
+        assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "declined"
 
 
 # ── GitHub App Draft PR & Human-Gated MCP propose_contract_pr ──────────────────
@@ -248,8 +289,15 @@ def test_github_pr_guardrails_and_human_gated_propose_contract_pr(monkeypatch):
 
     monkeypatch.delenv("MKT_DATA_SOURCE", raising=False)
     monkeypatch.setenv("MKT_GITHUB_TOKEN", "ghs_test_token")
+    monkeypatch.setenv("MKT_GITHUB_ORG", "example-org")
     monkeypatch.setattr(server, "STATIC", ROOT / "prototype")
-    app = server.create_app(store=server.MemoryStore(), github_transport=mock_github)
+
+    def owner_user_client(token: str):
+        groups = [types.SimpleNamespace(display="bu_a_claims_notification_owners")] if token == "own" else []
+        return types.SimpleNamespace(current_user=types.SimpleNamespace(me=lambda: types.SimpleNamespace(groups=groups)))
+
+    OWNER = {**A, "X-Forwarded-Access-Token": "own"}
+    app = server.create_app(store=server.MemoryStore(), user_client=owner_user_client, github_transport=mock_github)
     with TestClient(app) as c:
         # 1. Agent calls propose_contract_pr -> pending write ONLY, ZERO GitHub API calls!
         res = _mcp(c, "propose_contract_pr", {
@@ -258,7 +306,7 @@ def test_github_pr_guardrails_and_human_gated_propose_contract_pr(monkeypatch):
             "change_kind": "verified_statement",
             "patch": {"statement": "Filter channel = 'Digital' for web intake KPIs"},
             "rationale": "Clarify canonical filter for digital channel metrics",
-        })
+        }, headers=OWNER)
         assert not res.get("isError"), res
         write_id = res["structuredContent"]["write_id"]
         assert res["structuredContent"]["status"] == "pending"
@@ -271,21 +319,59 @@ def test_github_pr_guardrails_and_human_gated_propose_contract_pr(monkeypatch):
             "change_kind": "description",
             "patch": {"description": "Contact bob@example.com"},
             "rationale": "Update description",
-        })
+        }, headers=OWNER)
         assert bad["isError"]
 
-        # 2. Signed-in human approves in My tasks -> opens Draft PR on mkt/* branch!
-        approved = c.post(f"/api/agent-writes/{write_id}/approve", json={"note": "Looks good"}, headers=A)
+        # Non-owner viewer cannot approve contract_pr or call /api/prs/propose directly (HTTP 403)
+        assert c.post(f"/api/agent-writes/{write_id}/approve", json={"note": "Sneaky"}, headers=A).status_code == 403
+        assert c.post(
+            "/api/prs/propose",
+            json={
+                "product_id": "motor_claims_notification",
+                "port_id": "notifications",
+                "change_kind": "contract_change",
+                "patch": {"x": 1},
+                "rationale": "Unauthorized viewer",
+                "file_path": ".github/workflows/pwn.yml",
+                "new_content": "on: push\n",
+            },
+            headers=B,
+        ).status_code == 403
+
+        # Even an owner cannot write outside products/ or domains/ contract paths (e.g., .github/workflows/*)
+        bad_path = c.post(
+            "/api/prs/propose",
+            json={
+                "product_id": "motor_claims_notification",
+                "port_id": "notifications",
+                "change_kind": "contract_change",
+                "patch": {"x": 1},
+                "rationale": "Bad path test",
+                "file_path": ".github/workflows/ci.yml",
+                "new_content": "name: bad\n",
+            },
+            headers=OWNER,
+        )
+        assert bad_path.status_code == 400
+        assert github_calls == []
+
+        # 2. Signed-in owner approves in My tasks -> opens Draft PR on mkt/* branch writing a safe .proposal.json sidecar!
+        approved = c.post(f"/api/agent-writes/{write_id}/approve", json={"note": "Looks good"}, headers=OWNER)
         assert approved.status_code == 200, approved.text
         body = approved.json()
         assert body["status"] == "approved"
         assert body["pr_result"]["mode"] == "github"
         assert body["pr_result"]["draft"] is True
         assert body["pr_result"]["branch"].startswith("mkt/")
+        assert body["pr_result"]["file_path"].endswith(".proposal.json")
         assert body["pr_result"]["pr_number"] == 42
         assert len(github_calls) == 5
+        # Verify pr_result was persisted into the store
+        listed = c.get("/api/agent-writes", headers=OWNER).json()["writes"]
+        stored = next(w for w in listed if w["id"] == write_id)
+        assert stored["pr_result"]["pr_number"] == 42
 
-        # 3. UI /api/prs/propose preview mode works cleanly when token is unset
+        # 3. UI /api/prs/propose preview mode works cleanly when token is unset (for owners)
         monkeypatch.delenv("MKT_GITHUB_TOKEN", raising=False)
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
         preview = c.post(
@@ -297,10 +383,39 @@ def test_github_pr_guardrails_and_human_gated_propose_contract_pr(monkeypatch):
                 "patch": {"id": "non_negative_lead_time", "mustBe": 0},
                 "rationale": "Guard against negative lead times",
             },
-            headers=A,
+            headers=OWNER,
         )
         assert preview.status_code == 201 and preview.json()["mode"] == "preview"
         assert preview.json()["branch"].startswith("mkt/")
+        assert preview.json()["file_path"].endswith(".proposal.json")
+
+
+def test_security_regressions_lineage_view_edge_id_and_sql_backslash_escape():
+    # C3: v_lineage_edges masks edge_id with CONCAT + salted SHA2, never selecting raw e.edge_id
+    ddl = "\n".join(rl.build_lineage_ddl("group_cat.registry"))
+    assert "e.edge_id," not in ddl
+    assert "AS edge_id" in ddl and "SHA2(CONCAT(" in ddl
+
+    # H5: compile_uc_semantics.sql_string escapes backslashes before quotes
+    escaped = cus.sql_string(r"trailing\ and \'quote")
+    assert escaped == r"'trailing\\ and \\\'quote'"
+
+    # M8: OpenLineage push_to_uc tolerates ALREADY_EXISTS idempotently
+    class FakeApiClient:
+        def __init__(self):
+            self.calls = 0
+
+        def do(self, method, endpoint, body=None):
+            self.calls += 1
+            raise RuntimeError("RESOURCE_ALREADY_EXISTS: entity already exists")
+
+    fake = types.SimpleNamespace(api_client=FakeApiClient())
+    plan = {
+        "external_metadata_requests": [{"endpoint": "/e1", "body": {"name": "m1"}}],
+        "external_lineage_requests": [{"endpoint": "/e2", "body": {"source": {}, "target": {}}}],
+    }
+    res = oluc.push_to_uc(plan, client=fake, dry_run=False)
+    assert res["mode"] == "applied" and res["external_metadata_existing"] == 1 and res["external_lineage_existing"] == 1
 
 
 # ── Hybrid Semantic Search & OpenLineage-to-UC Adapter ─────────────────────────

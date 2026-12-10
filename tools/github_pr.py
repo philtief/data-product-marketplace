@@ -24,9 +24,32 @@ from typing import Any
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SLUG_RE = re.compile(r"[^a-z0-9-]+")
+_SAFE_CONTRACT_PATH_RE = re.compile(
+    r"^(?:products|domains)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:odcs\.yaml|odps\.yaml|proposal\.json)$"
+)
+MAX_PROPOSAL_BYTES = 16 * 1024
 ALLOWED_CHANGE_KINDS = frozenset({
     "verified_statement", "quality_rule", "description", "add_port", "product_edit", "contract_change",
 })
+
+
+def validate_contract_file_path(file_path: str) -> str:
+    """Ensure target path stays strictly inside products/ or domains/ contract files."""
+    cleaned = str(file_path or "").strip()
+    if (
+        not cleaned
+        or cleaned.startswith("/")
+        or ".." in cleaned.split("/")
+        or cleaned.startswith(".github/")
+        or "/.github/" in cleaned
+        or any(ch in cleaned for ch in ("?", "#", "%", "\\", "\x00", "\n", "\r"))
+        or not _SAFE_CONTRACT_PATH_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(
+            "file_path must be a safe relative contract path under products/ or domains/ "
+            "ending in .odps.yaml, .odcs.yaml, or .proposal.json"
+        )
+    return cleaned
 
 
 def _default_api_base() -> str:
@@ -85,10 +108,11 @@ def build_contract_pr_proposal(
         raise ValueError(f"Unsupported change_kind: {change_kind!r}")
     if not isinstance(patch, dict) or not patch:
         raise ValueError("patch must be a non-empty JSON object")
+    if len(json.dumps(patch, ensure_ascii=False).encode("utf-8")) > MAX_PROPOSAL_BYTES:
+        raise ValueError(f"patch exceeds maximum size of {MAX_PROPOSAL_BYTES} bytes")
     if not str(rationale or "").strip():
         raise ValueError("rationale is required")
-    if ".." in file_path or file_path.startswith("/"):
-        raise ValueError("file_path must be a safe repository-relative path")
+    safe_path = validate_contract_file_path(file_path)
 
     digest = hashlib.sha256(
         json.dumps({"p": product_id, "port": port_id, "k": kind, "patch": patch}, sort_keys=True).encode("utf-8")
@@ -100,7 +124,7 @@ def build_contract_pr_proposal(
         f"- **Product:** `{product_id}`\n"
         + (f"- **Output port:** `{port_id}`\n" if port_id else "")
         + f"- **Change kind:** `{kind}`\n"
-        f"- **Target file:** `{file_path}`\n\n"
+        f"- **Target file:** `{safe_path}`\n\n"
         f"### Rationale\n{rationale.strip()}\n\n"
         f"### Patch payload\n```json\n{json.dumps(patch, indent=2, sort_keys=True)}\n```\n\n"
         f"_Opened as a Draft PR so CODEOWNERS and repository CI validate before merge._\n"
@@ -109,7 +133,7 @@ def build_contract_pr_proposal(
         "repository": normalize_repo_name(repo),
         "base_branch": base_branch,
         "branch": branch,
-        "file_path": file_path,
+        "file_path": safe_path,
         "title": title,
         "body": body,
         "draft": True,
@@ -144,7 +168,9 @@ def create_draft_pr(
     if not branch.startswith("mkt/"):
         raise ValueError("Refusing to push to non-mkt/ branch")
     base = str(proposal.get("base_branch") or "main")
-    file_path = str(proposal["file_path"]).lstrip("/")
+    file_path = validate_contract_file_path(str(proposal["file_path"]))
+    if len(new_file_content.encode("utf-8")) > MAX_PROPOSAL_BYTES:
+        raise ValueError(f"new_file_content exceeds maximum size of {MAX_PROPOSAL_BYTES} bytes")
 
     if not token:
         return {
@@ -167,9 +193,12 @@ def create_draft_pr(
         "X-GitHub-Api-Version": "2022-11-28",
     }
     base_url = (api_base or _default_api_base()).rstrip("/")
+    encoded_path = urllib.parse.quote(file_path, safe="/")
+    encoded_branch = urllib.parse.quote(branch, safe="")
+    encoded_base = urllib.parse.quote(base, safe="")
 
     # 1. Read base branch SHA
-    status, ref_data = call("GET", f"{base_url}/repos/{repo}/git/ref/heads/{base}", headers, None)
+    status, ref_data = call("GET", f"{base_url}/repos/{repo}/git/ref/heads/{encoded_base}", headers, None)
     if status != 200:
         raise RuntimeError(f"Failed to read base ref {base}: HTTP {status}")
     base_sha = ref_data["object"]["sha"]
@@ -186,7 +215,7 @@ def create_draft_pr(
 
     # 3. Check existing file SHA (optional if creating new file)
     existing_sha = None
-    f_status, f_data = call("GET", f"{base_url}/repos/{repo}/contents/{file_path}?ref={branch}", headers, None)
+    f_status, f_data = call("GET", f"{base_url}/repos/{repo}/contents/{encoded_path}?ref={encoded_branch}", headers, None)
     if f_status == 200 and isinstance(f_data, dict):
         existing_sha = f_data.get("sha")
 
@@ -198,7 +227,7 @@ def create_draft_pr(
     }
     if existing_sha:
         put_body["sha"] = existing_sha
-    status, _ = call("PUT", f"{base_url}/repos/{repo}/contents/{file_path}", headers, put_body)
+    status, _ = call("PUT", f"{base_url}/repos/{repo}/contents/{encoded_path}", headers, put_body)
     if status not in {200, 201}:
         raise RuntimeError(f"Failed to update {file_path} on {branch}: HTTP {status}")
 

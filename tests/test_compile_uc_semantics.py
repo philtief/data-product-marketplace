@@ -258,15 +258,15 @@ def test_compile_table_view_metric_view_and_skips(tmp_path):
     assert skip_reasons[("bu_a_draft", None)] == "status:draft"
 
     sql_blob = "\n".join(res.statements)
-    # Single quote escaped & newline collapsed in table comment, with provenance stamp intact
-    assert "O''Connor''s analytics team." in sql_blob
+    # Single quote & backslash escaped and newline collapsed in table comment, with provenance stamp intact
+    assert r"O\'Connor\'s analytics team." in sql_blob
     assert "[source: bu-a-products@abc1234 product:bu_a_claims_intake port:notifications contract:bu_a_claims_intake-notifications@1.2.0]" in sql_blob
     # View uses COMMENT ON VIEW / ALTER VIEW
     assert "COMMENT ON VIEW `bu_a_prod`.`claims`.`summary_v` IS " in sql_blob
     assert "ALTER VIEW `bu_a_prod`.`claims`.`summary_v` SET TAGS (" in sql_blob
     # Table has column comments (with synonyms, businessName, glossary terms) and column tags
     assert "ALTER TABLE `bu_a_prod`.`claims`.`notifications` ALTER COLUMN `notification_id` COMMENT 'Primary notification key. Business name: Claim FNOL ID. Synonyms: fnol_id, claim_ref. Terms: Claim notification identifier (TERM-CLM-0012).';" in sql_blob
-    assert "ALTER TABLE `bu_a_prod`.`claims`.`notifications` ALTER COLUMN `policy_id` COMMENT 'Insured''s policy number. Terms: Insurance policy identifier (TERM-POL-0001).';" in sql_blob
+    assert r"ALTER TABLE `bu_a_prod`.`claims`.`notifications` ALTER COLUMN `policy_id` COMMENT 'Insured\'s policy number. Terms: Insurance policy identifier (TERM-POL-0001).';" in sql_blob
     assert "ALTER TABLE `bu_a_prod`.`claims`.`notifications` ALTER COLUMN `policy_id` SET TAGS ('classification' = 'confidential', 'glossary_term' = 'TERM-POL-0001');" in sql_blob
     # Certification tags + highest classification tag
     assert "'certification_level' = 'gold'" in sql_blob

@@ -82,7 +82,7 @@ def sql_string(text: str, max_len: int = MAX_COMMENT_LEN) -> str:
     normalized = re.sub(r"\s{2,}", " ", normalized).strip()
     if len(normalized) > max_len:
         normalized = normalized[: max_len - 1].rstrip() + "…"
-    return "'" + normalized.replace("'", "''") + "'"
+    return "'" + normalized.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def _custom_props(record: dict[str, Any]) -> dict[str, Any]:
@@ -323,8 +323,11 @@ def _git_info(repo_root: Path) -> tuple[str, str]:
 
 
 def _git_changed_files(repo_root: Path, base_ref: str) -> set[Path]:
+    ref = str(base_ref or "").strip()
+    if not ref or ref.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._/~^-]+", ref):
+        raise ValueError(f"Unsafe git ref for --git-diff: {base_ref!r}")
     out = subprocess.check_output(
-        ["git", "-C", str(repo_root), "diff", "--name-only", f"{base_ref}...HEAD"],
+        ["git", "-C", str(repo_root), "diff", "--name-only", f"{ref}...HEAD", "--"],
         text=True,
     )
     return {(repo_root / line.strip()).resolve() for line in out.splitlines() if line.strip()}

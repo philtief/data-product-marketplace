@@ -144,8 +144,14 @@ def translate_run_event(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _is_already_exists(exc: Exception) -> bool:
+    code = str(getattr(exc, "error_code", "") or "").upper()
+    msg = str(exc).upper()
+    return "ALREADY_EXISTS" in code or "ALREADY_EXISTS" in msg or "RESOURCE_ALREADY_EXISTS" in msg
+
+
 def push_to_uc(plan: dict[str, Any], *, client: Any = None, dry_run: bool = True) -> dict[str, Any]:
-    """Apply translated payloads to Unity Catalog or return a dry-run summary."""
+    """Apply translated payloads idempotently to Unity Catalog or return a dry-run summary."""
     meta_reqs = plan.get("external_metadata_requests") or []
     edge_reqs = plan.get("external_lineage_requests") or []
     if dry_run:
@@ -158,14 +164,49 @@ def push_to_uc(plan: dict[str, Any], *, client: Any = None, dry_run: bool = True
     if client is None:
         from databricks.sdk import WorkspaceClient
         client = WorkspaceClient()
+    ext_meta_api = getattr(client, "external_metadata", None)
+    ext_lin_api = getattr(client, "external_lineage", None)
+    meta_skipped = 0
+    edge_skipped = 0
     for req in meta_reqs:
-        client.api_client.do("POST", req["endpoint"], body=req["body"])
+        body = req["body"]
+        try:
+            if ext_meta_api is not None and hasattr(ext_meta_api, "create_external_metadata"):
+                from databricks.sdk.service.catalog import ExternalMetadata
+                ext_meta_api.create_external_metadata(ExternalMetadata.from_dict(body))
+            else:
+                client.api_client.do("POST", req["endpoint"], body=body)
+        except Exception as exc:
+            if _is_already_exists(exc):
+                meta_skipped += 1
+                if ext_meta_api is not None and hasattr(ext_meta_api, "update_external_metadata") and body.get("name"):
+                    from databricks.sdk.service.catalog import ExternalMetadata
+                    ext_meta_api.update_external_metadata(
+                        name=body["name"],
+                        external_metadata=ExternalMetadata.from_dict(body),
+                        update_mask="description,columns,properties,url",
+                    )
+            else:
+                raise
     for req in edge_reqs:
-        client.api_client.do("POST", req["endpoint"], body=req["body"])
+        body = req["body"]
+        try:
+            if ext_lin_api is not None and hasattr(ext_lin_api, "create_external_lineage_relationship"):
+                from databricks.sdk.service.catalog import CreateRequestExternalLineage
+                ext_lin_api.create_external_lineage_relationship(CreateRequestExternalLineage.from_dict(body))
+            else:
+                client.api_client.do("POST", req["endpoint"], body=body)
+        except Exception as exc:
+            if _is_already_exists(exc):
+                edge_skipped += 1
+            else:
+                raise
     return {
         "mode": "applied",
         "external_metadata_count": len(meta_reqs),
         "external_lineage_count": len(edge_reqs),
+        "external_metadata_existing": meta_skipped,
+        "external_lineage_existing": edge_skipped,
     }
 
 

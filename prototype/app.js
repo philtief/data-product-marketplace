@@ -541,7 +541,7 @@
   // Agent state comes only from the signed-in app API, never localStorage or the sample persona.
   const agentUi = {available: /^https?:$/.test(location.protocol) && !!document.querySelector('meta[name="marketplace-app"][content="true"]'),
     loading: false, loaded: false, busy: false, error: "", writes: []};
-  const auditUi = {loading: false, loaded: false, error: "", entries: [], store: "", scope: "mine", action: "", outcome: ""};
+  const auditUi = {loading: false, loaded: false, pendingReload: false, error: "", entries: [], store: "", scope: "mine", action: "", outcome: ""};
   let directoryTimer, toastTimer, draftTimer, lastPanelTrigger, graphObserver, lastProduct;
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const sanitizeCsvCell = value => {
@@ -1976,12 +1976,16 @@
     let maskedCount = 0;
     items.forEach(item => {
       const edge = item.edge || {};
-      const lastSeenDays = typeof edge.last_seen_days === "number"
-        ? edge.last_seen_days
-        : edge.observed
-          ? (edge.external ? 14 : 7)
-          : 120;
-      if (lastSeenDays > state.graphWindow) return;
+      let lastSeenDays = typeof edge.last_seen_days === "number" ? edge.last_seen_days : null;
+      if (lastSeenDays === null && edge.last_seen_at) {
+        const parsed = Date.parse(edge.last_seen_at);
+        if (!Number.isNaN(parsed)) lastSeenDays = Math.max(0, Math.round((Date.now() - parsed) / 86400000));
+      }
+      if (lastSeenDays === null) {
+        lastSeenDays = edge.observed ? (edge.external ? 14 : 7) : 120;
+      }
+      // Never drop declared dependencies due to observation window — declared contracts are always part of blast radius.
+      if (!(edge.declared && !edge.observed) && lastSeenDays > state.graphWindow) return;
       const targetProd = byId[item.id];
       const node = nodes[item.id];
       const hidden = (targetProd && !canBrowse(targetProd)) || node?.kind === "masked";
@@ -2409,8 +2413,10 @@
     const draftCount = Object.keys(state.drafts).length;
     const viewCount = state.views.length;
     const reqCount = state.requests.length;
+    const productReqCount = state.productRequests.length;
+    const dismissedAnnCount = state.dismissedAnnouncements.size;
     main.innerHTML = `<div class="page-heading"><div><h1>About this prototype</h1><p>A working sketch of a regional Data Marketplace.</p></div></div><div class="prose"><label class="field view-role">View as:<select id="view-role">${personas.map(p => `<option value="${esc(p.id)}" ${state.viewRole === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label><p class="panel-note">Prototype persona switch (synced with View as at the bottom of the sidebar). Product owners see governance details for their own BUs (BU A and BU C); the Data Office sees every BU.</p><h2>What you can explore</h2><p>Find a product in a hall, read its ports and contracts, inspect KPIs and lineage, and try an access request or a proposed change. Group view brings domains and BUs together; My BU shows the path from local to global publication.</p><h2>What is invented</h2><p>All ${products.length} products, the 12 BU labels, contracts, usage figures, scores, groups and request outcomes are sample data. The domain structure is an invented general taxonomy. No real products, figures or people are shown.</p><h2>Three kinds of product</h2><p>Local products belong to one BU. Global products from BUs are few: they are listed so the group knows they exist, with access through the BU. Global domain products are the group's harmonized offering, owned by global domain owners and built from BU parts or by the global domain team in a domain catalog.</p><h2>Products from other platforms</h2><p>Products that run on Snowflake, BigQuery, PostgreSQL, SQL Server or Kafka are listed from their ODPS specifications and ODCS 3.2.0 contracts in Git. CI tests each contract against its <code>prod</code> server with the Data Contract CLI. Consumers request access through the access management system directly, and the platform's own owners grant it; there is no Databricks copy and no Unity Catalog object.</p><h2>Where the real app gets its data</h2><p>The app reads <code>group_registry</code> as the signed-in user, with a row filter on browse groups (ABAC where enabled). Unity Catalog supplies live global product metadata; Git holds ODPS specs and ODCS 3.2.0 contracts. The access management system handles access decisions through Request for access. Changes open a reviewed pull request; CI and the release job apply the spec.</p><p>One Databricks App runs in the Data Office's workbench workspace per region. Working data stays with producers. OpenSharing stays off when configured.</p>${regionNote(true)}
-    <section class="section" id="your-data"><h2>Your data in this app</h2><p>This prototype stores only your personal preferences and history in browser localStorage under keys prefixed with <code>mkt.</code>.</p><table class="app-data-table"><thead><tr><th>Stored item</th><th class="number">Count</th></tr></thead><tbody><tr><th scope="row">Watches</th><td class="number" data-app-count="watches">${watchCount}</td></tr><tr><th scope="row">Stars</th><td class="number" data-app-count="stars">${starTotal}</td></tr><tr><th scope="row">Drafts</th><td class="number" data-app-count="drafts">${draftCount}</td></tr><tr><th scope="row">Saved views${state.defaultView ? ` (default: ${esc(state.defaultView)})` : ""}</th><td class="number" data-app-count="views">${viewCount}</td></tr><tr><th scope="row">Request log</th><td class="number" data-app-count="requests">${reqCount}</td></tr></tbody></table>${state.confirmingDelete ? `<div class="inline-confirm" role="region" aria-label="Confirm deletion of your app data"><p>Remove all watches, stars, drafts, saved views and request log entries stored in this browser?</p><div class="panel-actions"><button class="danger" data-action="delete-data-confirm">Confirm deletion</button><button data-action="delete-data-cancel">Cancel</button></div></div>` : `<button data-action="delete-data-ask">Delete my app data</button>`}<p class="panel-note">In the app the same deletion runs when your account is removed from the identity provider.</p></section>
+    <section class="section" id="your-data"><h2>Your data in this app</h2><p>This prototype stores only your personal preferences and history in browser localStorage under keys prefixed with <code>mkt.</code>.</p><table class="app-data-table"><thead><tr><th>Stored item</th><th class="number">Count</th></tr></thead><tbody><tr><th scope="row">Watches</th><td class="number" data-app-count="watches">${watchCount}</td></tr><tr><th scope="row">Stars</th><td class="number" data-app-count="stars">${starTotal}</td></tr><tr><th scope="row">Drafts</th><td class="number" data-app-count="drafts">${draftCount}</td></tr><tr><th scope="row">Saved views${state.defaultView ? ` (default: ${esc(state.defaultView)})` : ""}</th><td class="number" data-app-count="views">${viewCount}</td></tr><tr><th scope="row">Request log</th><td class="number" data-app-count="requests">${reqCount}</td></tr><tr><th scope="row">Product requests</th><td class="number" data-app-count="product-requests">${productReqCount}</td></tr><tr><th scope="row">Dismissed announcements</th><td class="number" data-app-count="dismissed-announcements">${dismissedAnnCount}</td></tr></tbody></table>${state.confirmingDelete ? `<div class="inline-confirm" role="region" aria-label="Confirm deletion of your app data"><p>Remove all watches, stars, drafts, saved views, request logs, product requests and dismissed announcements stored in this browser?</p><div class="panel-actions"><button class="danger" data-action="delete-data-confirm">Confirm deletion</button><button data-action="delete-data-cancel">Cancel</button></div></div>` : `<button data-action="delete-data-ask">Delete my app data</button>`}<p class="panel-note">In the app the same deletion runs when your account is removed from the identity provider.</p></section>
     <h2>What needs real material</h2><ul><li>The BU and product registry, its browse groups and regional boundaries.</li><li>Versioned ODPS specs, ODCS 3.2.0 contracts and business glossary links.</li><li>Quality runs, SLA history, group counts, costs and observed lineage.</li><li>Workbench links, the Genie Agent, product repositories and access management destinations.</li><li>Entra ID sign-in, user authorisation and an embedded AI/BI dashboard.</li></ul><h2>Trying the error state</h2><p>The sample product <a href="#/product/legal_matter_aggregates">Legal matter aggregates</a> has no request destination. Open its request panel to see the simulated access management routing error.</p><div class="about-links"><a class="button-link" href="architecture.html" target="_blank" rel="noopener">View the architecture ${icon("external", true)}</a><a class="button-link" href="#/product/motor_claims_notification">Open the flagship product ${icon("arrow", true)}</a></div><h2>Keyboard</h2><p>Press / to search, use arrow keys to move between aisles, Enter to filter the directory, and Esc to clear the aisle or close a panel. Open a product from the directory. Product tabs support Left, Right, Home and End.</p></div>`;
   }
 
@@ -2485,11 +2491,11 @@
   }
 
   function renderGovernanceAudit() {
-    const heading = `<div class="audit-head"><div><h2 id="governance-audit-title">Agent and app audit log</h2><p class="panel-note">Append-only audit trail of MCP tool calls, write decisions and state deletions. Arguments are SHA-256 hashed only.</p></div>${agentUi.available && auditUi.loaded ? `<div class="audit-actions"><a class="audit-export-link" href="/api/agent-audit${auditQueryString({format: "csv"})}" download="agent-audit.csv" data-audit-export="csv">Export CSV</a><a class="audit-export-link" href="/api/agent-audit${auditQueryString({format: "json", download: 1})}" download="agent-audit.json" data-audit-export="json">Export JSON</a></div>` : ""}</div>`;
+    const heading = `<div class="audit-head"><div><h2 id="governance-audit-title">Agent and app audit log</h2><p class="panel-note">Append-only audit trail of MCP tool calls, write decisions and state deletions. Arguments are SHA-256 hashed only.</p></div>${agentUi.available && auditUi.loaded ? `<div class="audit-actions"><a class="audit-export-link" href="api/agent-audit${auditQueryString({format: "csv"})}" download="agent-audit.csv" data-audit-export="csv">Export CSV</a><a class="audit-export-link" href="api/agent-audit${auditQueryString({format: "json", download: 1})}" download="agent-audit.json" data-audit-export="json">Export JSON</a></div>` : ""}</div>`;
     if (!agentUi.available) {
       return `${heading}<p class="panel-note" data-audit-offline>Durable agent and app audit log filtering and JSON/CSV export are available when served by the app (<code>/api/agent-audit</code>).</p>`;
     }
-    const filters = `<div class="audit-filters"><label>Action <select id="audit-filter-action" aria-label="Filter audit by action"><option value="">All actions</option><option value="mcp_tool" ${auditUi.action === "mcp_tool" ? "selected" : ""}>MCP tool</option><option value="write_decision" ${auditUi.action === "write_decision" ? "selected" : ""}>Write decision</option><option value="state_delete" ${auditUi.action === "state_delete" ? "selected" : ""}>State delete</option></select></label><label>Outcome <select id="audit-filter-outcome" aria-label="Filter audit by outcome"><option value="">All outcomes</option><option value="ok" ${auditUi.outcome === "ok" ? "selected" : ""}>ok</option><option value="denied" ${auditUi.outcome === "denied" ? "selected" : ""}>denied</option><option value="rate_limited" ${auditUi.outcome === "rate_limited" ? "selected" : ""}>rate_limited</option><option value="error" ${auditUi.outcome === "error" ? "selected" : ""}>error</option></select></label><button type="button" data-audit-refresh>Refresh</button>${auditUi.store ? `<span class="quiet">Store: <code>${esc(auditUi.store)}</code> · Scope: <strong>${esc(auditUi.scope)}</strong></span>` : ""}</div>`;
+    const filters = `<div class="audit-filters"><label>Action <select id="audit-filter-action" aria-label="Filter audit by action"><option value="">All actions</option><option value="mcp_tool" ${auditUi.action === "mcp_tool" ? "selected" : ""}>MCP tool</option><option value="write_decision" ${auditUi.action === "write_decision" ? "selected" : ""}>Write decision</option><option value="state_delete" ${auditUi.action === "state_delete" ? "selected" : ""}>State delete</option><option value="incident" ${auditUi.action === "incident" ? "selected" : ""}>Incident</option><option value="product_request" ${auditUi.action === "product_request" ? "selected" : ""}>Product request</option><option value="pr_proposal" ${auditUi.action === "pr_proposal" ? "selected" : ""}>PR proposal</option></select></label><label>Outcome <select id="audit-filter-outcome" aria-label="Filter audit by outcome"><option value="">All outcomes</option><option value="ok" ${auditUi.outcome === "ok" ? "selected" : ""}>ok</option><option value="denied" ${auditUi.outcome === "denied" ? "selected" : ""}>denied</option><option value="rate_limited" ${auditUi.outcome === "rate_limited" ? "selected" : ""}>rate_limited</option><option value="error" ${auditUi.outcome === "error" ? "selected" : ""}>error</option></select></label><button type="button" data-audit-refresh>Refresh</button>${auditUi.store ? `<span class="quiet">Store: <code>${esc(auditUi.store)}</code> · Scope: <strong>${esc(auditUi.scope)}</strong></span>` : ""}</div>`;
     if (auditUi.loading || !auditUi.loaded) {
       return `${heading}${filters}${auditUi.error
         ? `<p class="agent-api-note" role="alert">${esc(auditUi.error)} <button type="button" data-audit-refresh>Try again</button></p>`
@@ -2506,8 +2512,9 @@
   }
 
   async function loadAuditData() {
-    if (!agentUi.available || auditUi.loading) return false;
-    auditUi.loading = true; auditUi.loaded = false; auditUi.error = ""; auditUi.entries = [];
+    if (!agentUi.available) return false;
+    if (auditUi.loading) { auditUi.pendingReload = true; return false; }
+    auditUi.loading = true; auditUi.loaded = false; auditUi.pendingReload = false; auditUi.error = ""; auditUi.entries = [];
     refreshAuditSurface();
     try {
       const result = await agentRequest(`agent-audit${auditQueryString({limit: 100})}`);
@@ -2515,8 +2522,23 @@
       auditUi.entries = result.entries; auditUi.store = result.store || ""; auditUi.scope = result.scope || "mine"; auditUi.loaded = true;
     } catch (error) {
       auditUi.error = `Audit log could not be loaded. ${error.name === "AbortError" ? "The request timed out." : error.message}`;
-    } finally { auditUi.loading = false; refreshAuditSurface(); }
+    } finally {
+      auditUi.loading = false;
+      refreshAuditSurface();
+      if (auditUi.pendingReload) { auditUi.pendingReload = false; loadAuditData(); }
+    }
     return auditUi.loaded;
+  }
+
+  async function loadProductRequests() {
+    if (!agentUi.available) return;
+    try {
+      const result = await agentRequest("product-requests");
+      if (Array.isArray(result.requests)) {
+        state.productRequests = result.requests;
+        if (location.hash === "#/governance") renderGovernance();
+      }
+    } catch { /* retain local fallback on offline/unconfigured server */ }
   }
 
   async function loadAgentData() {
@@ -2537,9 +2559,16 @@
     if (agentUi.busy || agentUi.loading) return;
     agentUi.busy = true; button.disabled = true; button.setAttribute("aria-busy", "true");
     try {
-      await agentRequest(path, body);
+      const outcome = await agentRequest(path, body);
       const refreshed = await loadAgentData();
-      toast(refreshed ? message : `${message} Refresh agent data to see the result.`);
+      let finalMessage = message;
+      if (outcome?.pr_result) {
+        const pr = outcome.pr_result;
+        finalMessage = pr.pr_url
+          ? `Draft PR #${pr.pr_number} opened on ${pr.branch} (${pr.pr_url}).`
+          : `Draft PR prepared on branch ${pr.branch} (${pr.mode}).`;
+      }
+      toast(refreshed ? finalMessage : `${finalMessage} Refresh agent data to see the result.`);
       document.getElementById(focusId)?.focus({preventScroll: true});
     } catch (error) {
       const note = document.querySelector("[data-agent-message]");
@@ -3631,6 +3660,8 @@
     state.defaultView = "";
     state.activeView = "";
     state.requests = [];
+    state.productRequests = [];
+    state.dismissedAnnouncements = new Set();
     state.watchingOnly = false;
     state.starsOnly = false;
     state.guideDismissed = false;
@@ -3742,7 +3773,7 @@
     document.title = `${name === "product" ? byId[id]?.name || "Product" : {mine: "My products", kpis: "Marketplace KPIs", find: "Find", group: "Group view", bu: "My BU", graph: "Product graph", governance: "Governance", guide: "Guide", about: "About", tasks: "My tasks", requests: "My requests"}[name]} · Data Marketplace`;
     routes[name](id);
     if (["tasks", "product"].includes(name)) loadAgentData();
-    if (name === "governance") loadAuditData();
+    if (name === "governance") { loadAuditData(); loadProductRequests(); }
     if (name === "product" && state.tab === "Ports and contracts" && state.highlightedColumn && state.highlightedColumn.productId === id) {
       const targetRow = document.querySelector(`[data-contract-port="${CSS.escape(state.highlightedColumn.portId)}"] [data-contract-column="${CSS.escape(state.highlightedColumn.column)}"]`);
       if (targetRow) {
@@ -3947,12 +3978,12 @@
         break;
       }
       case "export-directory-csv": {
-        const found = filteredProducts(scopedProducts());
+        const found = scoped().filter(state.directoryMode === "columns" ? matchesFiltersOnly : matches);
         if (state.directoryMode === "columns") {
           const cols = matchingColumns(found);
           downloadCsv(`marketplace-columns-${state.scope.toLowerCase()}.csv`,
             ["Column", "Business name", "Type", "Semantic type", "Classification", "Product stand", "Product", "Port", "Terms", "Quality"],
-            cols.map(c => [c.name, c.businessName, c.logicalType, c.semanticType, c.classification, code(c.product), c.product.name, c.port.name, c.terms.map(t => t.id).join("; "), c.quality || ""]));
+            cols.map(c => [c.prop.name, c.prop.businessName || "", c.prop.logicalType || "", c.prop.semanticType || "", c.prop.classification || "", c.standCode, c.p.name, c.port.name, c.defs.map(t => t.id).join("; "), c.quality || ""]));
         } else {
           downloadCsv(`marketplace-products-${state.scope.toLowerCase()}.csv`,
             ["Stand code", "Product ID", "Name", "Domain", "Owner", "Type", "Platform", "Certification", "Status", "SLA"],

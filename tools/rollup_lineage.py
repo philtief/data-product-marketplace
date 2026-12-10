@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -103,9 +104,14 @@ ORDER BY t.source_securable, t.target_securable
 """.strip()
 
 
-def build_lineage_ddl(registry_schema: str) -> list[str]:
+def build_lineage_ddl(registry_schema: str, mask_salt_expr: str | None = None) -> list[str]:
     """Return idempotent Unity Catalog DDL for ``lineage_edges`` and masked ``v_lineage_edges``."""
     schema_q = _quote_ident(registry_schema)
+    salt_expr = mask_salt_expr or _sql_literal(os.getenv("MKT_MASK_SALT") or "mkt-lineage-v1")
+    from_masked_expr = f"CONCAT('masked:', SUBSTRING(SHA2(CONCAT({salt_expr}, ':', e.from_product), 256), 1, 10))"
+    to_masked_expr = f"CONCAT('masked:', SUBSTRING(SHA2(CONCAT({salt_expr}, ':', e.to_product), 256), 1, 10))"
+    from_expr = f"CASE WHEN src.id IS NOT NULL THEN e.from_product ELSE {from_masked_expr} END"
+    to_expr = f"CASE WHEN dst.id IS NOT NULL THEN e.to_product ELSE {to_masked_expr} END"
     return [
         f"""
 CREATE TABLE IF NOT EXISTS {schema_q}.`lineage_edges` (
@@ -137,11 +143,15 @@ WITH visible_products AS (
   )
 )
 SELECT
-  e.edge_id,
-  CASE WHEN src.id IS NOT NULL THEN e.from_product ELSE CONCAT('masked:', SUBSTRING(SHA2(e.from_product, 256), 1, 10)) END AS from_product,
+  CONCAT(
+    {from_expr}, '/', COALESCE(CASE WHEN src.id IS NOT NULL THEN e.from_port ELSE NULL END, ''),
+    '->',
+    {to_expr}, '/', COALESCE(CASE WHEN dst.id IS NOT NULL THEN e.to_port ELSE NULL END, '')
+  ) AS edge_id,
+  {from_expr} AS from_product,
   CASE WHEN src.id IS NOT NULL THEN e.from_port ELSE NULL END AS from_port,
   CASE WHEN src.id IS NULL THEN TRUE ELSE FALSE END AS from_masked,
-  CASE WHEN dst.id IS NOT NULL THEN e.to_product ELSE CONCAT('masked:', SUBSTRING(SHA2(e.to_product, 256), 1, 10)) END AS to_product,
+  {to_expr} AS to_product,
   CASE WHEN dst.id IS NOT NULL THEN e.to_port ELSE NULL END AS to_port,
   CASE WHEN dst.id IS NULL THEN TRUE ELSE FALSE END AS to_masked,
   CASE WHEN src.id IS NOT NULL THEN e.source_securable ELSE NULL END AS source_securable,
@@ -440,28 +450,19 @@ def _sql_literal(value: Any) -> str:
 def build_upsert_edges_sql(registry_schema: str, edges: list[dict[str, Any]]) -> list[str]:
     """Build deterministic atomic refresh SQL replacing ``lineage_edges`` rows."""
     schema_q = _quote_ident(registry_schema)
-    stmts = [f"DELETE FROM {schema_q}.`lineage_edges`"]
     if not edges:
-        return stmts
-    chunk_size = 50
-    for i in range(0, len(edges), chunk_size):
-        chunk = edges[i : i + chunk_size]
-        rows_sql = ",\n  ".join(
-            "("
-            + ", ".join(
-                _sql_literal(e.get(col))
-                for col in (
-                    "edge_id", "from_product", "from_port", "to_product", "to_port",
-                    "source_securable", "target_securable", "declared", "observed",
-                    "drift_status", "last_seen_at", "observed_events", "columns_json",
-                    "refreshed_at",
-                )
-            )
-            + ")"
-            for e in chunk
-        )
-        stmts.append(f"INSERT INTO {schema_q}.`lineage_edges` VALUES\n  {rows_sql}")
-    return stmts
+        return [f"DELETE FROM {schema_q}.`lineage_edges`"]
+    cols = (
+        "edge_id", "from_product", "from_port", "to_product", "to_port",
+        "source_securable", "target_securable", "declared", "observed",
+        "drift_status", "last_seen_at", "observed_events", "columns_json",
+        "refreshed_at",
+    )
+    rows_sql = ",\n  ".join(
+        "(" + ", ".join(_sql_literal(e.get(col)) for col in cols) + ")"
+        for e in edges
+    )
+    return [f"INSERT OVERWRITE TABLE {schema_q}.`lineage_edges` VALUES\n  {rows_sql}"]
 
 
 def _execute_query(client: Any, warehouse_id: str, statement: str) -> list[dict[str, Any]]:

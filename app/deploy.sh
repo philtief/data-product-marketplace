@@ -20,8 +20,8 @@ case "$STATE_STORE" in
   *) echo "STATE_STORE must be lakebase or none." >&2; exit 1 ;;
 esac
 
-(cd "$PROTOTYPE_ROOT" && PYTHONDONTWRITEBYTECODE=1 uvx --offline --with jsonschema pytest -q tests/)
-(cd "$HERE" && PYTHONDONTWRITEBYTECODE=1 uvx --offline --with fastapi --with httpx --with pydantic --with databricks-sdk --with 'mcp==2.3.0' pytest -q tests/)
+(cd "$PROTOTYPE_ROOT" && PYTHONDONTWRITEBYTECODE=1 uvx --offline --with jsonschema --with pyyaml --with fastapi --with httpx --with pydantic --with databricks-sdk --with 'mcp==2.3.0' pytest -q -o cache_dir=/tmp/dpm-pytest-cache tests/)
+(cd "$HERE" && PYTHONDONTWRITEBYTECODE=1 uvx --offline --with fastapi --with httpx --with pydantic --with databricks-sdk --with 'mcp==2.3.0' pytest -q -o cache_dir=/tmp/dpm-pytest-cache tests/)
 
 if [ -n "${EXPECTED_HOST:-}" ]; then
   ACTUAL_HOST="$(databricks auth describe --profile "$PROFILE" -o json | python3 -c '
@@ -43,6 +43,9 @@ BUILD="$HERE/.build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/static"
 cp "$HERE/app.py" "$HERE/app.yaml" "$HERE/requirements.txt" "$BUILD/"
+if [ -f "$ROOT/tools/github_pr.py" ]; then
+  cp "$ROOT/tools/github_pr.py" "$BUILD/github_pr.py"
+fi
 rsync -a --exclude README.md "$STATIC_DIR/" "$BUILD/static/"
 cp "$HERE/web/state-sync.js" "$BUILD/static/"
 python3 - "$BUILD/static/index.html" "$BUILD/app.yaml" <<'PY'
@@ -67,6 +70,12 @@ if os.environ["MKT_DATA_SOURCE"] == "registry":
     for key in ("MKT_DATA_SOURCE", "MKT_REGISTRY_SCHEMA"):
         text += "\n  - name: " + key + "\n    value: " + json.dumps(os.environ[key]) + "\n"
     text += "  - name: DATABRICKS_WAREHOUSE_ID\n    valueFrom: sql-warehouse\n"
+for opt_key in ("MKT_REGISTRY_ROLLUPS", "MKT_DATA_OFFICE_GROUPS", "MKT_VECTOR_SEARCH_INDEX", "MKT_GITHUB_ORG", "MKT_GITHUB_ALLOWED_REPOS"):
+    val = os.environ.get(opt_key, "").strip()
+    if val:
+        if "env: []" in text:
+            text = text.replace("env: []\n", "env:\n", 1)
+        text += "  - name: " + opt_key + "\n    value: " + json.dumps(val) + "\n"
 config.write_text(text)
 PY
 
@@ -80,7 +89,7 @@ import json
 import sys
 with open(sys.argv[1], "w") as out:
     json.dump({"bundle": {"name": sys.argv[2] + "-stateless"},
-               "sync": {"include": ["app.py", "app.yaml", "requirements.txt", "static/**"]},
+               "sync": {"include": ["app.py", "github_pr.py", "app.yaml", "requirements.txt", "static/**"]},
                "targets": {"dev": {"default": True}}}, out, indent=2)
     out.write("\n")
 PY

@@ -2701,6 +2701,10 @@ async function checkReadmeArtPage(filename, errors, external, extraChecks) {
     await page.locator('[data-graph-view="visual"]').click();
     await visit("find");
     assert(await page.locator('[data-action="export-directory-csv"]').isVisible());
+    await page.locator('[data-action="export-directory-csv"]').click();
+    await page.locator('[data-directory-mode="columns"]').click();
+    await page.locator('[data-action="export-directory-csv"]').click();
+    await page.locator('[data-directory-mode="products"]').click();
     await visit("governance");
     assert(await page.locator('[data-action="export-coverage-csv"]').isVisible());
     assert(await page.locator('[data-action="export-analyses-csv"]').isVisible());

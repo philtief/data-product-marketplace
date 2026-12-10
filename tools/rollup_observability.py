@@ -182,7 +182,8 @@ SELECT
   product_id,
   port_id,
   contract_id,
-  monitor_status,
+  'uc_monitor' AS source,
+  monitor_status AS status,
   freshness_status,
   completeness_status,
   checked_at
@@ -588,16 +589,93 @@ def compute_kpi_snapshots(
     ]
 
 
+def _execute_sql(client: Any, warehouse_id: str, statement: str) -> None:
+    from databricks.sdk.service.sql import (
+        Disposition,
+        ExecuteStatementRequestOnWaitTimeout,
+        Format,
+        StatementState,
+    )
+
+    resp = client.statement_execution.execute_statement(
+        warehouse_id=warehouse_id,
+        statement=statement,
+        disposition=Disposition.INLINE,
+        format=Format.JSON_ARRAY,
+        wait_timeout="50s",
+        on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CANCEL,
+    )
+    if not resp.status or resp.status.state != StatementState.SUCCEEDED:
+        err = getattr(resp.status, "error", None)
+        raise RuntimeError(f"SQL failed: {getattr(err, 'message', resp.status)}")
+
+
+def apply_observability_rollups(
+    registry_schema: str,
+    warehouse_id: str,
+    *,
+    window_days: int = 90,
+    cost_window_days: int = 30,
+    dbu_rate_eur: float = 0.45,
+    client: Any = None,
+) -> dict[str, Any]:
+    """Create rollup tables if missing and refresh usage, cost, and UC DQ monitoring."""
+    if client is None:
+        from databricks.sdk import WorkspaceClient
+        client = WorkspaceClient()
+    schema_q = _quote_ident(registry_schema)
+    refreshed_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for stmt in build_observability_ddl(registry_schema):
+        _execute_sql(client, warehouse_id, stmt)
+    usage_sql = build_usage_sql(registry_schema, window_days)
+    cost_sql = build_cost_sql(registry_schema, cost_window_days, dbu_rate_eur)
+    dq_sql = build_uc_dq_monitoring_sql(registry_schema, cost_window_days)
+    _execute_sql(
+        client, warehouse_id,
+        f"INSERT OVERWRITE TABLE {schema_q}.`product_usage_weekly` "
+        f"SELECT product_id, consumer_bu, week_start, query_count, reader_group_count, '{refreshed_at}' AS refreshed_at "
+        f"FROM ({usage_sql}) u",
+    )
+    _execute_sql(
+        client, warehouse_id,
+        f"INSERT OVERWRITE TABLE {schema_q}.`product_cost_weekly` "
+        f"SELECT product_id, total_dbus, cost_eur_month, '{refreshed_at}' AS refreshed_at "
+        f"FROM ({cost_sql}) c",
+    )
+    _execute_sql(
+        client, warehouse_id,
+        f"INSERT OVERWRITE TABLE {schema_q}.`uc_dq_monitoring` "
+        f"SELECT product_id, port_id, contract_id, source, status, freshness_status, completeness_status, checked_at "
+        f"FROM ({dq_sql}) d",
+    )
+    return {"mode": "applied", "registry_schema": registry_schema, "refreshed_at": refreshed_at}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Roll up live KPIs, usage, cost & UC DQ monitoring into group_registry.")
     parser.add_argument("--registry-schema", required=True, help="Target registry schema (catalog.schema)")
+    parser.add_argument("--warehouse-id", help="Databricks SQL Warehouse ID (required with --apply)")
     parser.add_argument("--window-days", type=int, default=90, help="Lookback window for usage (default: 90)")
     parser.add_argument("--cost-window-days", type=int, default=30, help="Lookback window for billing cost (default: 30)")
     parser.add_argument("--dbu-rate-eur", type=float, default=0.45, help="Reference EUR per DBU for cost rollup")
     parser.add_argument("--targets-file", type=Path, help="Optional YAML file defining KPI targets")
     parser.add_argument("--dry-run", action="store_true", help="Print DDL and observability SQL queries")
+    parser.add_argument("--apply", action="store_true", help="Execute DDL and refresh rollup tables on Databricks SQL")
     parser.add_argument("--json", action="store_true", help="Output JSON plan")
     args = parser.parse_args(argv)
+
+    if args.apply:
+        if not args.warehouse_id:
+            parser.error("--warehouse-id is required with --apply")
+        summary = apply_observability_rollups(
+            args.registry_schema,
+            args.warehouse_id,
+            window_days=args.window_days,
+            cost_window_days=args.cost_window_days,
+            dbu_rate_eur=args.dbu_rate_eur,
+        )
+        print(json.dumps(summary, indent=2))
+        return 0
 
     ddl = build_observability_ddl(args.registry_schema)
     usage_sql = build_usage_sql(args.registry_schema, args.window_days)

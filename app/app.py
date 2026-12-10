@@ -138,13 +138,43 @@ def _active_announcements(items: list[dict] | None, now: datetime | None = None)
 
 def _load_github_pr_module():
     import importlib.util
-    mod_path = Path(__file__).resolve().parent.parent / "tools" / "github_pr.py"
+    here = Path(__file__).resolve().parent
+    candidates = (
+        here / "github_pr.py",
+        here / "tools" / "github_pr.py",
+        here.parent / "tools" / "github_pr.py",
+    )
+    mod_path = next((p for p in candidates if p.is_file()), None)
+    if mod_path is None:
+        raise RuntimeError("github_pr helper unavailable")
     spec = importlib.util.spec_from_file_location("mkt_github_pr", mod_path)
     if spec is None or spec.loader is None:
         raise RuntimeError("github_pr helper unavailable")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _default_vector_search_client(index_name: str, query: str, limit: int) -> list[dict[str, Any]]:
+    from databricks.sdk import WorkspaceClient
+
+    resp = WorkspaceClient().vector_search_indexes.query_index(
+        index_name=index_name,
+        columns=["product_id"],
+        query_text=query,
+        num_results=max(1, min(int(limit), 50)),
+    )
+    manifest = getattr(resp, "manifest", None)
+    cols = [c.name for c in (getattr(manifest, "columns", None) or [])]
+    data_array = getattr(getattr(resp, "result", None), "data_array", None) or []
+    hits: list[dict[str, Any]] = []
+    for row in data_array:
+        mapped = dict(zip(cols, row, strict=False)) if cols else {}
+        pid = mapped.get("product_id") or (row[0] if row else None)
+        score = mapped.get("score") or (row[-1] if len(row) > 1 else 0.0)
+        if pid:
+            hits.append({"product_id": str(pid), "score": float(score or 0.0)})
+    return hits
 
 
 def _semantic_search_products(
@@ -675,7 +705,7 @@ def _apply_rollup_tables(seed: dict, tables: dict[str, list[dict]]) -> None:
         seed["lineage_nodes"] = list(existing_nodes.values())
 
     # Group/BU aggregated product usage (strictly zero person-level telemetry)
-    if "product_usage_weekly" in tables and tables["product_usage_weekly"] is not None:
+    if "product_usage_weekly" in tables and tables["product_usage_weekly"]:
         usage_rows = tables["product_usage_weekly"]
         weeks = sorted({str(r.get("week_start") or "") for r in usage_rows if r.get("week_start")})
         recent_4w = set(weeks[-4:]) if weeks else set()
@@ -843,7 +873,10 @@ class MemoryStore:
 # Row-level security limits every statement to the signed-in user's rows as a backstop
 # behind the explicit WHERE user_id = %s filters. The app's service principal owns the
 # table, so FORCE makes the policy apply to the owner too.
+_SCHEMA_INIT_LOCK = "SELECT pg_advisory_xact_lock(hashtext('marketplace_schema_init'))"
+
 _SCHEMA = (
+    _SCHEMA_INIT_LOCK,
     "CREATE SCHEMA IF NOT EXISTS marketplace",
     """CREATE TABLE IF NOT EXISTS marketplace.app_state (
         user_id TEXT NOT NULL,
@@ -870,7 +903,7 @@ class LakebaseStore:
     _TOKEN_TTL = 45 * 60
     _schema = _SCHEMA
 
-    def __init__(self, endpoint: str, pool: Any | None = None) -> None:
+    def __init__(self, endpoint: str, pool: Any | None = None, pool_owner: "LakebaseStore | None" = None) -> None:
         self._endpoint = endpoint
         self._token: str | None = None
         self._token_at = 0.0
@@ -878,6 +911,7 @@ class LakebaseStore:
         self._pool_lock = threading.Lock()
         self._schema_lock = threading.Lock()
         self._pool = pool
+        self._pool_owner = pool_owner
         self._ready = False
 
     def _password(self) -> str:
@@ -903,6 +937,8 @@ class LakebaseStore:
         }
 
     def _get_pool(self) -> Any:
+        if self._pool_owner is not None:
+            return self._pool_owner._get_pool()
         if self._pool is None:
             with self._pool_lock:
                 if self._pool is None:
@@ -939,6 +975,8 @@ class LakebaseStore:
             yield connection
 
     def close(self) -> None:
+        if self._pool_owner is not None:
+            return
         with self._pool_lock:
             if self._pool is not None:
                 close = getattr(self._pool, "close", None)
@@ -1013,7 +1051,9 @@ def agent_clock() -> float:
     return time.monotonic()
 
 
-def _decide_agent_write(write: dict, caller: str, status: str, note: str | None, can_hide: bool) -> dict:
+def _decide_agent_write(
+    write: dict, caller: str, status: str, note: str | None, can_hide: bool, extra: dict | None = None
+) -> dict:
     if caller != write["on_behalf_of"] and not (status == "hidden" and can_hide):
         raise HTTPException(403, "Only the named person may decide this write")
     if status == "hidden":
@@ -1021,7 +1061,7 @@ def _decide_agent_write(write: dict, caller: str, status: str, note: str | None,
             raise HTTPException(409, "Only approved feedback can be hidden")
     elif write["status"] != "pending":
         raise HTTPException(409, "Write is no longer pending")
-    return {**write, "status": status, "decided_at": utc_now().isoformat(), "decided_by": caller,
+    return {**write, **(extra or {}), "status": status, "decided_at": utc_now().isoformat(), "decided_by": caller,
             "decision_note": write["decision_note"] if status == "hidden" else note}
 
 
@@ -1032,7 +1072,7 @@ class AgentStore(Protocol):
     def get_write(self, write_id: str) -> dict | None: ...
     def create_write(self, write: dict) -> None: ...
     def decide_write(self, write_id: str, caller: str, status: str, note: str | None = None,
-                     can_hide: bool = False) -> dict: ...
+                     can_hide: bool = False, extra: dict | None = None) -> dict: ...
 
 
 class MemoryAgentStore:
@@ -1057,17 +1097,18 @@ class MemoryAgentStore:
             self._writes[write["id"]] = deepcopy(write)
 
     def decide_write(self, write_id: str, caller: str, status: str, note: str | None = None,
-                     can_hide: bool = False) -> dict:
+                     can_hide: bool = False, extra: dict | None = None) -> dict:
         with self._lock:
             write = self._writes.get(write_id)
             if write is None:
                 raise HTTPException(404, "Unknown write")
-            decided = _decide_agent_write(write, caller, status, note, can_hide)
+            decided = _decide_agent_write(write, caller, status, note, can_hide, extra=extra)
             self._writes[write_id] = decided
             return deepcopy(decided)
 
 
 _AGENT_SCHEMA = (
+    _SCHEMA_INIT_LOCK,
     "CREATE SCHEMA IF NOT EXISTS marketplace",
     """CREATE TABLE IF NOT EXISTS marketplace.agent_writes (
         id TEXT PRIMARY KEY, record JSONB NOT NULL)""",
@@ -1110,21 +1151,21 @@ class LakebaseAgentStore(LakebaseStore):
             connection.commit()
 
     def decide_write(self, write_id: str, caller: str, status: str, note: str | None = None,
-                     can_hide: bool = False) -> dict:
+                     can_hide: bool = False, extra: dict | None = None) -> dict:
         with self._connection() as connection, connection.cursor() as cursor:
             write = self._get(cursor, write_id, lock=True)
             if write is None:
                 raise HTTPException(404, "Unknown write")
-            decided = _decide_agent_write(write, caller, status, note, can_hide)
+            decided = _decide_agent_write(write, caller, status, note, can_hide, extra=extra)
             cursor.execute("UPDATE marketplace.agent_writes SET record = %s::jsonb WHERE id = %s",
                            (json.dumps(decided), write_id))
             connection.commit()
             return decided
 
 
-def make_agent_store() -> AgentStore:
+def make_agent_store(pool_owner: LakebaseStore | None = None) -> AgentStore:
     endpoint = os.getenv("MKT_POSTGRES_ENDPOINT")
-    return LakebaseAgentStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryAgentStore()
+    return LakebaseAgentStore(endpoint, pool_owner=pool_owner) if endpoint and os.getenv("PGHOST") else MemoryAgentStore()
 
 
 DEFAULT_AUDIT_LIMIT = 500
@@ -1182,7 +1223,8 @@ def _csv_safe(value: Any) -> str:
     if value is None:
         return ""
     text = str(value)
-    return "'" + text if text and text[0] in ("=", "+", "-", "@", "\t", "\r") else text
+    trimmed = text.lstrip(" \t\r\n")
+    return "'" + text if (text and text[0] in ("=", "+", "-", "@", "\t", "\r")) or (trimmed and trimmed[0] in ("=", "+", "-", "@")) else text
 
 
 class AuditStore(Protocol):
@@ -1261,6 +1303,7 @@ class MemoryAuditStore:
 
 
 _AUDIT_SCHEMA = (
+    _SCHEMA_INIT_LOCK,
     "CREATE SCHEMA IF NOT EXISTS marketplace",
     """CREATE TABLE IF NOT EXISTS marketplace.agent_audit (
         id TEXT PRIMARY KEY,
@@ -1374,9 +1417,9 @@ class LakebaseAuditStore(LakebaseStore):
         return page, next_cursor
 
 
-def make_audit_store() -> AuditStore:
+def make_audit_store(pool_owner: LakebaseStore | None = None) -> AuditStore:
     endpoint = os.getenv("MKT_POSTGRES_ENDPOINT")
-    return LakebaseAuditStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryAuditStore()
+    return LakebaseAuditStore(endpoint, pool_owner=pool_owner) if endpoint and os.getenv("PGHOST") else MemoryAuditStore()
 
 
 class AgentRateLimiter:
@@ -1515,8 +1558,25 @@ class MemoryIncidentStore:
             self._items[incident_id] = updated
             return deepcopy(updated)
 
+    def anonymize_user(self, user: str) -> int:
+        changed = 0
+        with self._lock:
+            for rec in self._items.values():
+                touched = False
+                if rec.get("created_by") == user:
+                    rec["created_by"] = "deleted-user"
+                    rec["created_by_label"] = "Deleted user"
+                    touched = True
+                if rec.get("updated_by") == user:
+                    rec["updated_by"] = "deleted-user"
+                    touched = True
+                if touched:
+                    changed += 1
+        return changed
+
 
 _INCIDENT_SCHEMA = (
+    _SCHEMA_INIT_LOCK,
     "CREATE SCHEMA IF NOT EXISTS marketplace",
     "CREATE TABLE IF NOT EXISTS marketplace.incidents (id TEXT PRIMARY KEY, record JSONB NOT NULL)",
 )
@@ -1527,7 +1587,7 @@ class LakebaseIncidentStore(LakebaseStore):
 
     def list_all(self) -> list[dict]:
         with self._connection() as connection, connection.cursor() as cursor:
-            cursor.execute("SELECT record FROM marketplace.incidents ORDER BY id DESC")
+            cursor.execute("SELECT record FROM marketplace.incidents ORDER BY record->>'created_at' DESC, id DESC")
             return [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in cursor.fetchall()]
 
     def get(self, incident_id: str) -> dict | None:
@@ -1555,6 +1615,21 @@ class LakebaseIncidentStore(LakebaseStore):
                            (json.dumps(updated), incident_id))
             connection.commit()
             return deepcopy(updated)
+
+    def anonymize_user(self, user: str) -> int:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """UPDATE marketplace.incidents
+                   SET record = jsonb_set(
+                     jsonb_set(record, '{created_by}', '"deleted-user"'::jsonb, false),
+                     '{created_by_label}', '"Deleted user"'::jsonb, false
+                   )
+                   WHERE record->>'created_by' = %s RETURNING id""",
+                (user,),
+            )
+            changed = len(cursor.fetchall())
+            connection.commit()
+            return changed
 
 
 class MemoryProductRequestStore:
@@ -1586,8 +1661,16 @@ class MemoryProductRequestStore:
             self._items[request_id] = updated
             return deepcopy(updated)
 
+    def delete_for_user(self, user: str) -> int:
+        with self._lock:
+            victims = [rid for rid, rec in self._items.items() if rec.get("requester_id") == user]
+            for rid in victims:
+                del self._items[rid]
+            return len(victims)
+
 
 _PRODUCT_REQUEST_SCHEMA = (
+    _SCHEMA_INIT_LOCK,
     "CREATE SCHEMA IF NOT EXISTS marketplace",
     "CREATE TABLE IF NOT EXISTS marketplace.product_requests (id TEXT PRIMARY KEY, record JSONB NOT NULL)",
 )
@@ -1598,7 +1681,7 @@ class LakebaseProductRequestStore(LakebaseStore):
 
     def list_all(self) -> list[dict]:
         with self._connection() as connection, connection.cursor() as cursor:
-            cursor.execute("SELECT record FROM marketplace.product_requests ORDER BY id DESC")
+            cursor.execute("SELECT record FROM marketplace.product_requests ORDER BY record->>'created_at' DESC, id DESC")
             return [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in cursor.fetchall()]
 
     def get(self, request_id: str) -> dict | None:
@@ -1627,15 +1710,22 @@ class LakebaseProductRequestStore(LakebaseStore):
             connection.commit()
             return deepcopy(updated)
 
+    def delete_for_user(self, user: str) -> int:
+        with self._connection() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM marketplace.product_requests WHERE record->>'requester_id' = %s RETURNING id", (user,))
+            removed = len(cursor.fetchall())
+            connection.commit()
+            return removed
 
-def make_incident_store() -> Any:
+
+def make_incident_store(pool_owner: LakebaseStore | None = None) -> Any:
     endpoint = os.getenv("MKT_POSTGRES_ENDPOINT")
-    return LakebaseIncidentStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryIncidentStore()
+    return LakebaseIncidentStore(endpoint, pool_owner=pool_owner) if endpoint and os.getenv("PGHOST") else MemoryIncidentStore()
 
 
-def make_product_request_store() -> Any:
+def make_product_request_store(pool_owner: LakebaseStore | None = None) -> Any:
     endpoint = os.getenv("MKT_POSTGRES_ENDPOINT")
-    return LakebaseProductRequestStore(endpoint) if endpoint and os.getenv("PGHOST") else MemoryProductRequestStore()
+    return LakebaseProductRequestStore(endpoint, pool_owner=pool_owner) if endpoint and os.getenv("PGHOST") else MemoryProductRequestStore()
 
 
 MCP_INSTRUCTIONS = (
@@ -1694,7 +1784,7 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
                 # All tools have a dict output schema. Use compact JSON for the
                 # text twin too, so a context pack respects its byte budget on MCP.
                 payload = result.structured_content
-                count = next((len(payload[key]) for key in ("products", "columns", "domains", "terms", "nodes", "ports", "causes")
+                count = next((len(payload[key]) for key in ("products", "results", "columns", "domains", "terms", "nodes", "ports", "causes")
                               if isinstance(payload.get(key), list)), 1)
                 metadata["outcome"] = "ok"
                 return CallToolResult(content=[TextContent(type="text", text=json.dumps(
@@ -1702,6 +1792,10 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
             except HTTPException as error:
                 metadata["outcome"] = "denied" if error.status_code < 500 else "error"
                 raise ToolError(str(error.detail)) from error
+            except ToolError as error:
+                if metadata["outcome"] == "error" and str(error).startswith("Unknown "):
+                    metadata["outcome"] = "denied"
+                raise
             finally:
                 args_dict = arguments if isinstance(arguments, dict) else {}
                 client_info = getattr(getattr(context.session, "client_params", None), "client_info", None)
@@ -2405,6 +2499,8 @@ def _make_agent_server(catalogue_data: Callable, user_of: Callable, user_label_o
         if not isinstance(patch, dict) or not patch or not rationale.strip() or not port_id.strip():
             deny("propose_contract_pr requires a port_id, non-empty patch object and rationale")
         serialized = json.dumps(patch, ensure_ascii=False)
+        if len(serialized.encode("utf-8")) > 16 * 1024:
+            deny("Contract PR patch must be at most 16 KiB")
         if _PII_OR_CREDENTIAL_RE.search(rationale) or _PII_OR_CREDENTIAL_RE.search(serialized):
             deny("Contract PR proposal must not contain email addresses or credentials")
         return await submit_write(
@@ -2426,11 +2522,16 @@ def create_app(
     vector_search_client: Callable | None = None,
 ) -> FastAPI:
     resolved_store = store or make_store()
-    resolved_agent_store = agent_store if agent_store is not None else make_agent_store()
-    resolved_audit_store = audit_store if audit_store is not None else make_audit_store()
-    resolved_incident_store = incident_store if incident_store is not None else make_incident_store()
-    resolved_request_store = product_request_store if product_request_store is not None else make_product_request_store()
+    pool_owner = resolved_store if isinstance(resolved_store, LakebaseStore) else None
+    resolved_agent_store = agent_store if agent_store is not None else make_agent_store(pool_owner=pool_owner)
+    resolved_audit_store = audit_store if audit_store is not None else make_audit_store(pool_owner=pool_owner)
+    resolved_incident_store = incident_store if incident_store is not None else make_incident_store(pool_owner=pool_owner)
+    resolved_request_store = product_request_store if product_request_store is not None else make_product_request_store(pool_owner=pool_owner)
+    resolved_vs_client = vector_search_client if vector_search_client is not None else (
+        _default_vector_search_client if (os.getenv("MKT_VECTOR_SEARCH_INDEX") or "").strip() else None
+    )
     make_user_client = user_client or _make_user_client
+    app_limiter = AgentRateLimiter()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -2486,7 +2587,14 @@ def create_app(
             with ThreadPoolExecutor(max_workers=len(all_names)) as executor:
                 reads = {name: executor.submit(_registry_query, workspace_client, warehouse, registry_schema, name)
                          for name in all_names}
-                tables = {name: future.result() for name, future in reads.items()}
+                tables = {}
+                for name in REGISTRY_TABLES:
+                    tables[name] = reads[name].result()
+                for name in enabled_rollups:
+                    try:
+                        tables[name] = reads[name].result()
+                    except Exception:  # noqa: BLE001 -- optional rollup table may not be provisioned yet
+                        continue
         except Exception as error:
             raise HTTPException(503, "Registry unavailable", headers={"Cache-Control": "no-store"}) from error
         with registry_lock:
@@ -2598,7 +2706,7 @@ def create_app(
 
     agent_server = _make_agent_server(
         catalogue_data, user_of, user_label_of, record_call, resolved_agent_store,
-        vector_search_client=vector_search_client,
+        vector_search_client=resolved_vs_client,
     )
     app.router.routes.extend(agent_server.streamable_http_app(
         host="0.0.0.0", stateless_http=True, json_response=True, streamable_http_path="/mcp").routes)
@@ -2715,13 +2823,23 @@ def create_app(
             product = visible_product(current, write["product_id"], write["port_id"])
             if status == "approved" and product is None:
                 raise HTTPException(409, "Product or output port is no longer visible")
-            decided = resolved_agent_store.decide_write(write_id, caller, status, body.note if body else None)
-            if status == "approved" and decided.get("kind") == "contract_pr" and product is not None:
-                pr_receipt = _open_draft_pr_for_product(
-                    current, product, decided.get("port_id"),
-                    decided["payload"]["change_kind"], decided["payload"]["patch"], decided["payload"]["rationale"],
-                )
-                decided = {**decided, "pr_result": pr_receipt}
+            extra: dict[str, Any] | None = None
+            if status == "approved" and write.get("kind") == "contract_pr" and product is not None:
+                if not (owns_product(current, write["product_id"], request, caller) or is_data_office(request)):
+                    raise HTTPException(403, "Only a product owner, steward or Data Office member may approve a contract PR")
+                try:
+                    pr_receipt = _open_draft_pr_for_product(
+                        current, product, write.get("port_id"),
+                        write["payload"]["change_kind"], write["payload"]["patch"], write["payload"]["rationale"],
+                    )
+                except ValueError as error:
+                    raise HTTPException(400, str(error)) from error
+                except Exception as error:
+                    raise HTTPException(502, f"Draft PR creation failed: {type(error).__name__}") from error
+                extra = {"pr_result": pr_receipt}
+            decided = resolved_agent_store.decide_write(
+                write_id, caller, status, body.note if body else None, extra=extra,
+            )
             record_app_action(request, caller, "write_decision", tool, args_meta, "ok", started,
                               product_id=decided.get("product_id"), port_id=decided.get("port_id"), write_id=write_id)
             return decided
@@ -2774,25 +2892,70 @@ def create_app(
         gh = _load_github_pr_module()
         spec = product["spec"]
         reg = product["registry"]
-        src_repo = str((reg.get("source") or {}).get("repository") or "")
-        allowed_repos: set[str] = set()
+        token = (os.getenv("MKT_GITHUB_TOKEN") or os.getenv("GITHUB_TOKEN") or "").strip() or None
+        gh_org = (os.getenv("MKT_GITHUB_ORG") or "").strip()
+        extra_allowed = {
+            r.strip() for r in (os.getenv("MKT_GITHUB_ALLOWED_REPOS") or "").split(",") if "/" in r.strip()
+        }
+
+        registered_full: set[str] = set(extra_allowed)
+        registered_short: set[str] = set()
         for r in current.get("repositories") or []:
             for candidate in (r.get("repository"), r.get("repo"), r.get("id")):
-                if candidate and "/" in str(candidate):
-                    allowed_repos.add(str(candidate))
-        if src_repo and "/" in src_repo:
-            allowed_repos.add(src_repo)
-        if not src_repo or "/" not in src_repo:
-            slug = re.sub(r"[^a-z0-9-]+", "-", str(spec.get("tenant") or "group").lower()).strip("-") or "group"
-            src_repo = f"org/{slug}-data-products"
-            allowed_repos.add(src_repo)
+                val = str(candidate or "").strip()
+                if not val:
+                    continue
+                if "/" in val:
+                    registered_full.add(val)
+                else:
+                    registered_short.add(val)
 
-        default_path = (reg.get("source") or {}).get("path") or f"products/{spec['id']}/odps.yaml"
-        if port_id:
-            port_obj = next((p for p in spec.get("outputPorts") or [] if p["id"] == port_id), None)
-            if port_obj:
-                c_src = (current.get("contracts", {}).get(port_obj.get("contractId")) or {}).get("registry", {}).get("source", {})
-                default_path = c_src.get("path") or f"products/{spec['id']}/contracts/{port_id}.odcs.yaml"
+        raw_repo = str((reg.get("source") or {}).get("repository") or "").strip()
+        if not raw_repo:
+            raise ValueError("No registered repository is configured for this product")
+        if "/" in raw_repo:
+            src_repo = raw_repo
+            allowed_repos = set(registered_full)
+            if raw_repo in registered_full:
+                allowed_repos.add(raw_repo)
+        else:
+            if raw_repo not in registered_short:
+                raise ValueError(f"Repository {raw_repo!r} is not registered in the marketplace")
+            if gh_org:
+                src_repo = f"{gh_org}/{raw_repo}"
+                allowed_repos = registered_full | {f"{gh_org}/{s}" for s in registered_short}
+            elif not token:
+                src_repo = f"local-preview/{raw_repo}"
+                allowed_repos = registered_full | {f"local-preview/{s}" for s in registered_short}
+            else:
+                raise ValueError("MKT_GITHUB_ORG or owner/repo repository identifier is required for live PRs")
+
+        # Non-destructive sidecar proposal file when submitting a JSON patch without full YAML content.
+        patch_digest = hashlib.sha256(
+            json.dumps({"p": spec["id"], "port": port_id, "k": change_kind, "patch": patch}, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:8]
+        kind_slug = re.sub(r"[^a-z0-9-]+", "-", change_kind.lower()).strip("-") or "change"
+        port_slug = re.sub(r"[^a-z0-9-]+", "-", (port_id or "product").lower()).strip("-") or "product"
+        default_sidecar = f"products/{spec['id']}/proposals/{port_slug}-{kind_slug}-{patch_digest}.proposal.json"
+
+        target_path = file_path_override or default_sidecar
+        gh.validate_contract_file_path(target_path)
+
+        if new_content_override is not None:
+            content = new_content_override
+            if len(content.encode("utf-8")) > gh.MAX_PROPOSAL_BYTES:
+                raise ValueError(f"new_content exceeds maximum size of {gh.MAX_PROPOSAL_BYTES} bytes")
+            if _PII_OR_CREDENTIAL_RE.search(content):
+                raise ValueError("PR content must not contain email addresses or credentials")
+        else:
+            sidecar_doc = {
+                "product_id": spec["id"],
+                "port_id": port_id,
+                "change_kind": change_kind,
+                "rationale": rationale.strip(),
+                "patch": patch,
+            }
+            content = json.dumps(sidecar_doc, indent=2, sort_keys=True) + "\n"
 
         proposal = gh.build_contract_pr_proposal(
             product_id=spec["id"],
@@ -2801,10 +2964,8 @@ def create_app(
             patch=patch,
             rationale=rationale,
             repo=src_repo,
-            file_path=file_path_override or default_path,
+            file_path=target_path,
         )
-        content = new_content_override if new_content_override is not None else json.dumps(patch, indent=2, sort_keys=True)
-        token = (os.getenv("MKT_GITHUB_TOKEN") or os.getenv("GITHUB_TOKEN") or "").strip() or None
         return gh.create_draft_pr(
             proposal,
             allowed_repos=allowed_repos,
@@ -2832,11 +2993,19 @@ def create_app(
     def create_incident(body: IncidentCreateInput, request: Request) -> dict:
         started = time.perf_counter()
         caller = user_of(request)
+        try:
+            app_limiter.check_write(caller)
+        except ToolError as error:
+            raise HTTPException(429, str(error)) from error
         if body.severity not in INCIDENT_SEVERITIES:
             raise HTTPException(400, "severity must be critical, warning or info")
         current = catalogue_data(request)
         if visible_product(current, body.product_id, body.port_id) is None:
             raise HTTPException(404, "Unknown product or output port")
+        if body.source_write_id is not None:
+            linked = resolved_agent_store.get_write(body.source_write_id)
+            if linked is None or linked.get("product_id") != body.product_id:
+                raise HTTPException(400, "source_write_id must reference an existing write for this product")
         now_iso = utc_now().isoformat()
         record = {
             "id": f"inc-{uuid4().hex[:10]}",
@@ -2873,6 +3042,12 @@ def create_app(
         current = catalogue_data(request)
         if visible_product(current, existing["product_id"]) is None:
             raise HTTPException(404, "Unknown incident")
+        if not (
+            existing.get("created_by") == caller
+            or owns_product(current, existing["product_id"], request, caller)
+            or is_data_office(request)
+        ):
+            raise HTTPException(403, "Only the reporter, product owner/steward or Data Office may transition this incident")
 
         def _apply(rec: dict) -> dict:
             rec["status"] = body.status
@@ -2909,6 +3084,10 @@ def create_app(
     def create_product_request(body: ProductRequestCreateInput, request: Request) -> dict:
         started = time.perf_counter()
         caller = user_of(request)
+        try:
+            app_limiter.check_write(caller)
+        except ToolError as error:
+            raise HTTPException(429, str(error)) from error
         label = user_label_of(request)
         now_iso = utc_now().isoformat()
         issue_payload = {
@@ -2955,6 +3134,8 @@ def create_app(
             raise HTTPException(404, "Unknown product request")
         if existing["requester_id"] != caller and not is_data_office(request):
             raise HTTPException(403, "Only the requester or Data Office may update this request")
+        if not is_data_office(request) and body.status != "declined":
+            raise HTTPException(403, "Only Data Office members may triage or fulfil requests; requesters may withdraw (declined)")
 
         def _apply(rec: dict) -> dict:
             rec["status"] = body.status
@@ -2972,11 +3153,24 @@ def create_app(
     def propose_pr(body: PrProposalInput, request: Request) -> dict:
         started = time.perf_counter()
         caller = user_of(request)
+        try:
+            app_limiter.check_write(caller)
+        except ToolError as error:
+            raise HTTPException(429, str(error)) from error
         current = catalogue_data(request)
         product = visible_product(current, body.product_id, body.port_id)
         if product is None:
             raise HTTPException(404, "Unknown product or output port")
-        if _PII_OR_CREDENTIAL_RE.search(body.rationale) or _PII_OR_CREDENTIAL_RE.search(json.dumps(body.patch)):
+        if not (owns_product(current, body.product_id, request, caller) or is_data_office(request)):
+            raise HTTPException(403, "Only a product owner, steward or Data Office member may propose a direct PR")
+        patch_json = json.dumps(body.patch, ensure_ascii=False)
+        if len(patch_json.encode("utf-8")) > 16 * 1024:
+            raise HTTPException(400, "PR patch must be at most 16 KiB")
+        if (
+            _PII_OR_CREDENTIAL_RE.search(body.rationale)
+            or _PII_OR_CREDENTIAL_RE.search(patch_json)
+            or (body.new_content and _PII_OR_CREDENTIAL_RE.search(body.new_content))
+        ):
             raise HTTPException(400, "PR proposal must not contain email addresses or credentials")
         try:
             receipt = _open_draft_pr_for_product(
@@ -2985,6 +3179,8 @@ def create_app(
             )
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
+        except Exception as error:
+            raise HTTPException(502, f"Draft PR creation failed: {type(error).__name__}") from error
         record_app_action(request, caller, "pr_proposal", "propose_pr",
                           {"product_id": body.product_id, "change_kind": body.change_kind}, "ok", started,
                           product_id=body.product_id, port_id=body.port_id)
@@ -3002,7 +3198,7 @@ def create_app(
         current = catalogue_data(request)
         return _semantic_search_products(
             current, q, domain=domain, business_unit=business_unit, limit=limit,
-            vector_client=vector_search_client,
+            vector_client=resolved_vs_client,
         )
 
     @app.get("/api/context-pack/{product_id}/{port_id}")
@@ -3149,6 +3345,10 @@ def create_app(
         started = time.perf_counter()
         caller = user_of(request)
         deleted = app.state.store.delete_all(caller)
+        if hasattr(resolved_request_store, "delete_for_user"):
+            deleted += int(resolved_request_store.delete_for_user(caller))
+        if hasattr(resolved_incident_store, "anonymize_user"):
+            resolved_incident_store.anonymize_user(caller)
         record_app_action(request, caller, "state_delete", "delete_state", {"scope": "all"},
                           "ok", started, result_count=deleted)
         return {"ok": True, "deleted": deleted}

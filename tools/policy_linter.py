@@ -214,6 +214,13 @@ def resolve_effective_contract(
             inherited["support"] = domain_label
 
     # 4. customProperties.outboundAllowed
+    def _as_bool(val: Any) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in {"true", "1", "yes"}
+        return bool(val)
+
     port_props = _custom_props(port)
     doc_props = _custom_props(doc)
     if "outboundAllowed" not in doc_props and "outboundAllowed" not in port_props:
@@ -222,13 +229,13 @@ def resolve_effective_contract(
         prod_val = prod_cp.get("outboundAllowed", prod_defaults.get("outboundAllowed"))
         dom_val = dom_cp.get("outboundAllowed", dom_defaults.get("outboundAllowed"))
         if prod_val is not None:
-            _set_custom_prop(eff, "outboundAllowed", bool(prod_val))
+            _set_custom_prop(eff, "outboundAllowed", _as_bool(prod_val))
             inherited["customProperties.outboundAllowed"] = "product:contractDefaults"
         elif dom_val is not None:
-            _set_custom_prop(eff, "outboundAllowed", bool(dom_val))
+            _set_custom_prop(eff, "outboundAllowed", _as_bool(dom_val))
             inherited["customProperties.outboundAllowed"] = domain_label
     elif "outboundAllowed" not in doc_props and "outboundAllowed" in port_props:
-        _set_custom_prop(eff, "outboundAllowed", bool(port_props["outboundAllowed"]))
+        _set_custom_prop(eff, "outboundAllowed", _as_bool(port_props["outboundAllowed"]))
         inherited["customProperties.outboundAllowed"] = f"port:{port.get('id', 'output')}"
 
     return eff, inherited

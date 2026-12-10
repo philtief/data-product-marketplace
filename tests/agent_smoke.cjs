@@ -32,7 +32,7 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
   const calls = [];
   let malformedWrites = false;
   const indexPattern = `${origin}/index.html*`;
-  const apiPattern = new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/api/agent(?:s|-writes|-audit)(?:[/?].*)?$`);
+  const apiPattern = new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/api/(?:agent(?:s|-writes|-audit)|product-requests)(?:[/?].*)?$`);
   const auditRows = [
     {id: "0001-a", time: "2026-12-10T10:00:00+00:00", caller: person, caller_label: label, source_client: "Cursor", action_type: "mcp_tool", tool: "search_columns", product_id: null, port_id: null, argument_hash: "a".repeat(64), outcome: "ok", result_count: 4, duration_ms: 11.2, write_id: null},
     {id: "0002-b", time: "2026-12-10T10:01:00+00:00", caller: person, caller_label: label, source_client: "web-app", action_type: "write_decision", tool: "approve_write", product_id: product, port_id: port, argument_hash: "b".repeat(64), outcome: "ok", result_count: 1, duration_ms: 4.5, write_id: "feedback-approved"},
@@ -48,6 +48,8 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
       const outcomeF = parsedUrl.searchParams.get("outcome") || "";
       const entries = auditRows.filter(r => (!actionF || r.action_type === actionF) && (!outcomeF || r.outcome === outcomeF));
       result = {entries, store: "lakebase", scope: "mine", next_cursor: null};
+    } else if (pathname === "/api/product-requests") {
+      result = {requests: [], scope: "self"};
     } else if (request.method() === "GET") result = {writes: malformedWrites ? null : writes.filter(w => w.status !== "hidden")};
     else {
       const [, , , id, action] = pathname.split("/");
@@ -158,7 +160,7 @@ async function checkAgentHttp(page, origin, root, artifactDir, noOverflow) {
     await noOverflow("Governance audit log phone");
     await page.setViewportSize({width: 1440, height: 900});
 
-    assert(calls.every(c => c.path.startsWith("/api/agent-writes") || c.path.startsWith("/api/agent-audit")), "The page never calls /api/agents.");
+    assert(calls.every(c => c.path.startsWith("/api/agent-writes") || c.path.startsWith("/api/agent-audit") || c.path.startsWith("/api/product-requests")), "The page never calls /api/agents.");
   } finally {
     await page.unroute(indexPattern);
     await page.unroute(apiPattern);

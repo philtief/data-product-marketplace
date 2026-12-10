@@ -129,11 +129,18 @@ def plan_alert_fanout(
             if sev_rank.get(severity, 0) < sev_rank.get(min_sev, 0):
                 continue
 
-            # Determine which watched products are directly or transitively affected
-            visible_scope = set(sub["visible_products"]) if "visible_products" in sub else set(products_by_id.keys())
+            # Determine which watched products are directly or transitively affected (fail closed if scope omitted)
+            raw_vis = sub.get("visible_products")
+            if raw_vis == "*":
+                visible_scope = set(products_by_id.keys())
+            elif raw_vis is not None:
+                visible_scope = set(raw_vis)
+            else:
+                visible_scope = set()
             matched_downstream: list[dict[str, Any]] = []
             masked_count = 0
-            direct_match = not watched or src_pid in watched
+            source_visible = src_pid in visible_scope
+            direct_match = source_visible and (not watched or src_pid in watched)
 
             if notify_downstream:
                 for dst_pid, hop in sorted(downstream.items(), key=lambda kv: (kv[1], kv[0])):
@@ -161,15 +168,26 @@ def plan_alert_fanout(
                 continue
             seen.add(dedupe_key)
 
-            source_visible = src_pid in visible_scope
+            safe_event_id = (
+                event_id
+                if source_visible
+                else f"masked:{hashlib.sha256(f'{sub_id}:{event_id}'.encode('utf-8')).hexdigest()[:12]}"
+            )
             canonical = {
-                "event_id": event_id,
-                "dedupe_key": dedupe_key,
+                "event_id": safe_event_id,
                 "delivery_mode": "immediate" if severity == "critical" else "daily_digest",
                 "severity": severity,
                 "kind": str(ev.get("kind") or "quality_failure"),
-                "title": str(ev.get("title") or "Data product quality alert"),
-                "summary": str(ev.get("summary") or ""),
+                "title": (
+                    str(ev.get("title") or "Data product quality alert")
+                    if source_visible
+                    else "Upstream dependency alert"
+                ),
+                "summary": (
+                    str(ev.get("summary") or "")
+                    if source_visible
+                    else "An upstream dependency reported a quality or SLA event affecting your downstream product(s)."
+                ),
                 "source_product": src_pid if source_visible else "masked:upstream",
                 "port_id": ev.get("port_id") if source_visible else None,
                 "impacted_products": matched_downstream,
