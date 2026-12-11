@@ -105,7 +105,8 @@ audit_reads AS (
   JOIN port_map p
     ON LOWER(TRIM(a.request_params['full_name_arg'])) = p.securable
   WHERE a.event_date >= CURRENT_DATE() - INTERVAL {days} DAYS
-    AND a.action_name IN ('getTable', 'generateTemporaryTableCredential', 'commandSubmit')
+    AND a.service_name = 'unityCatalog'
+    AND a.action_name IN ('getTable', 'generateTemporaryTableCredential')
     AND a.response.status_code = 200
   GROUP BY 1, 2, 3
 )
@@ -589,7 +590,19 @@ def compute_kpi_snapshots(
     ]
 
 
-def _execute_sql(client: Any, warehouse_id: str, statement: str) -> None:
+def _sql_lit(value: Any) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, (int, float)):
+        return str(value)
+    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _execute_sql(client: Any, warehouse_id: str, statement: str, *, max_wait_s: int = 180) -> list[dict[str, Any]]:
+    import time
     from databricks.sdk.service.sql import (
         Disposition,
         ExecuteStatementRequestOnWaitTimeout,
@@ -597,17 +610,33 @@ def _execute_sql(client: Any, warehouse_id: str, statement: str) -> None:
         StatementState,
     )
 
-    resp = client.statement_execution.execute_statement(
-        warehouse_id=warehouse_id,
-        statement=statement,
-        disposition=Disposition.INLINE,
-        format=Format.JSON_ARRAY,
-        wait_timeout="50s",
-        on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CANCEL,
-    )
-    if not resp.status or resp.status.state != StatementState.SUCCEEDED:
+    for attempt in range(3):
+        resp = client.statement_execution.execute_statement(
+            warehouse_id=warehouse_id,
+            statement=statement,
+            disposition=Disposition.INLINE,
+            format=Format.JSON_ARRAY,
+            wait_timeout="50s",
+            on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CONTINUE,
+        )
+        deadline = time.monotonic() + max_wait_s
+        while resp.status and resp.status.state in {StatementState.PENDING, StatementState.RUNNING}:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"SQL timed out after {max_wait_s}s: {statement[:120]}")
+            time.sleep(2)
+            resp = client.statement_execution.get_statement(resp.statement_id)
+        if resp.status and resp.status.state == StatementState.SUCCEEDED:
+            if not resp.manifest or not resp.result or not resp.result.data_array:
+                return []
+            cols = [c.name for c in (resp.manifest.schema.columns or [])]
+            return [dict(zip(cols, row)) for row in resp.result.data_array]
         err = getattr(resp.status, "error", None)
-        raise RuntimeError(f"SQL failed: {getattr(err, 'message', resp.status)}")
+        msg = str(getattr(err, "message", resp.status))
+        if attempt < 2 and ("DELTA_CONFLICTING_METADATA_DOMAIN" in msg or "MetadataChangedException" in msg):
+            time.sleep(2)
+            continue
+        raise RuntimeError(f"SQL failed: {msg}")
+    return []
 
 
 def apply_observability_rollups(
@@ -617,38 +646,155 @@ def apply_observability_rollups(
     window_days: int = 90,
     cost_window_days: int = 30,
     dbu_rate_eur: float = 0.45,
+    targets: dict[str, dict[str, Any]] | None = None,
     client: Any = None,
 ) -> dict[str, Any]:
-    """Create rollup tables if missing and refresh usage, cost, and UC DQ monitoring."""
+    """Create rollup tables if missing and refresh usage, cost, UC DQ monitoring, and weekly KPIs."""
     if client is None:
         from databricks.sdk import WorkspaceClient
         client = WorkspaceClient()
     schema_q = _quote_ident(registry_schema)
-    refreshed_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(UTC)
+    refreshed_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    week_start = (now - __import__("datetime").timedelta(days=now.weekday())).strftime("%Y-%m-%d")
     for stmt in build_observability_ddl(registry_schema):
         _execute_sql(client, warehouse_id, stmt)
     usage_sql = build_usage_sql(registry_schema, window_days)
     cost_sql = build_cost_sql(registry_schema, cost_window_days, dbu_rate_eur)
     dq_sql = build_uc_dq_monitoring_sql(registry_schema, cost_window_days)
-    _execute_sql(
+    statuses: dict[str, str] = {}
+    for name, insert_sql in [
+        (
+            "product_usage_weekly",
+            f"INSERT OVERWRITE TABLE {schema_q}.`product_usage_weekly` "
+            f"SELECT product_id, consumer_bu, week_start, query_count, reader_group_count, '{refreshed_at}' AS refreshed_at "
+            f"FROM ({usage_sql}) u",
+        ),
+        (
+            "product_cost_weekly",
+            f"INSERT OVERWRITE TABLE {schema_q}.`product_cost_weekly` "
+            f"SELECT product_id, total_dbus, cost_eur_month, '{refreshed_at}' AS refreshed_at "
+            f"FROM ({cost_sql}) c",
+        ),
+        (
+            "uc_dq_monitoring",
+            f"INSERT OVERWRITE TABLE {schema_q}.`uc_dq_monitoring` "
+            f"SELECT product_id, port_id, contract_id, source, status, freshness_status, completeness_status, checked_at "
+            f"FROM ({dq_sql}) d",
+        ),
+    ]:
+        try:
+            _execute_sql(client, warehouse_id, insert_sql)
+            statuses[name] = "refreshed"
+        except RuntimeError as exc:
+            if name == "uc_dq_monitoring" and (
+                "INSUFFICIENT_PERMISSIONS" in str(exc) or "TABLE_OR_VIEW_NOT_FOUND" in str(exc)
+            ):
+                statuses[name] = "skipped_unavailable"
+            else:
+                raise
+
+    # Compute live kpi_weekly rows from current registry tables + usage/monitor snapshots
+    prod_rows = _execute_sql(client, warehouse_id, f"SELECT id, bu, spec_json FROM {schema_q}.`products`")
+    port_rows = _execute_sql(client, warehouse_id, f"SELECT product_id, port_id, contract_id FROM {schema_q}.`ports`")
+    contract_rows = _execute_sql(
         client, warehouse_id,
-        f"INSERT OVERWRITE TABLE {schema_q}.`product_usage_weekly` "
-        f"SELECT product_id, consumer_bu, week_start, query_count, reader_group_count, '{refreshed_at}' AS refreshed_at "
-        f"FROM ({usage_sql}) u",
+        f"SELECT contract_id, doc_json FROM {schema_q}.`contracts` WHERE is_latest = TRUE",
     )
-    _execute_sql(
+    qr_rows = _execute_sql(
         client, warehouse_id,
-        f"INSERT OVERWRITE TABLE {schema_q}.`product_cost_weekly` "
-        f"SELECT product_id, total_dbus, cost_eur_month, '{refreshed_at}' AS refreshed_at "
-        f"FROM ({cost_sql}) c",
+        f"SELECT contract_id, result, run_at FROM {schema_q}.`quality_results`",
     )
-    _execute_sql(
+    usage_rows = _execute_sql(
         client, warehouse_id,
-        f"INSERT OVERWRITE TABLE {schema_q}.`uc_dq_monitoring` "
-        f"SELECT product_id, port_id, contract_id, source, status, freshness_status, completeness_status, checked_at "
-        f"FROM ({dq_sql}) d",
+        f"SELECT product_id, consumer_bu, week_start, query_count, reader_group_count FROM {schema_q}.`product_usage_weekly`",
     )
-    return {"mode": "applied", "registry_schema": registry_schema, "refreshed_at": refreshed_at}
+    uc_rows = _execute_sql(
+        client, warehouse_id,
+        f"SELECT product_id, port_id, contract_id, status, freshness_status, completeness_status, checked_at FROM {schema_q}.`uc_dq_monitoring`",
+    )
+    latest_qr: dict[str, dict[str, Any]] = {}
+    for qr in qr_rows:
+        cid = str(qr.get("contract_id") or "")
+        if cid and (cid not in latest_qr or str(qr.get("run_at") or "") > str(latest_qr[cid].get("run_at") or "")):
+            latest_qr[cid] = qr
+    ports_by_prod: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for pr in port_rows:
+        ports_by_prod[str(pr.get("product_id") or "")].append(pr)
+    contracts_map: dict[str, dict[str, Any]] = {}
+    for cr in contract_rows:
+        cid = str(cr.get("contract_id") or "")
+        try:
+            doc = json.loads(cr.get("doc_json") or "{}")
+        except Exception:
+            doc = {}
+        contracts_map[cid] = {"doc": doc}
+    products_list: list[dict[str, Any]] = []
+    for pr in prod_rows:
+        pid = str(pr.get("id") or "")
+        try:
+            spec = json.loads(pr.get("spec_json") or "{}")
+        except Exception:
+            spec = {"id": pid}
+        spec.setdefault("id", pid)
+        spec.setdefault("tenant", str(pr.get("bu") or "Group"))
+        p_ports = ports_by_prod.get(pid, [])
+        if p_ports and not spec.get("outputPorts"):
+            spec["outputPorts"] = [{"id": pt["port_id"], "contractId": pt["contract_id"]} for pt in p_ports]
+        cert = "none"
+        for cp in spec.get("customProperties") or []:
+            if isinstance(cp, dict) and cp.get("property") == "certification":
+                cert = str(cp.get("value") or "none").lower()
+        if cert == "none" and p_ports:
+            cert = "gold" if all(
+                (latest_qr.get(str(pt.get("contract_id") or ""), {}).get("result") or "").lower() == "passed"
+                for pt in p_ports
+            ) else "silver"
+        sla_ok = all(
+            (latest_qr.get(str(pt.get("contract_id") or ""), {}).get("result") or "passed").lower() != "failed"
+            for pt in p_ports
+        )
+        products_list.append({
+            "spec": spec,
+            "registry": {"certification": cert, "health": {"sla": "met" if sla_ok else "breached"}},
+        })
+    usage_by_prod = rollup_usage_by_product(products_list, usage_rows)
+    kpi_rows = compute_kpi_snapshots(
+        products_list, contracts_map, usage_by_prod, uc_rows, targets=targets, week_start=week_start,
+    )
+    if kpi_rows:
+        _execute_sql(client, warehouse_id, f"DELETE FROM {schema_q}.`kpi_weekly` WHERE week_start = {_sql_lit(week_start)}")
+        vals = ",\n".join(
+            "(" + ", ".join([
+                _sql_lit(r["kpi_id"]),
+                _sql_lit(r["name"]),
+                _sql_lit(r["week_start"]),
+                _sql_lit(r["value"]),
+                _sql_lit(r["unit"]),
+                _sql_lit(r.get("target")),
+                _sql_lit(r.get("target_operator")),
+                _sql_lit(r.get("target_label")),
+                _sql_lit(r["source"]),
+                _sql_lit(r.get("definition")),
+                _sql_lit(r.get("by_bu_json")),
+                _sql_lit(r["refreshed_at"]),
+            ]) + ")"
+            for r in kpi_rows
+        )
+        _execute_sql(
+            client, warehouse_id,
+            f"INSERT INTO {schema_q}.`kpi_weekly` "
+            "(kpi_id, name, week_start, value, unit, target, target_operator, target_label, source, definition, by_bu_json, refreshed_at) "
+            f"VALUES {vals}",
+        )
+        statuses["kpi_weekly"] = f"refreshed ({len(kpi_rows)} rows)"
+    return {
+        "mode": "applied",
+        "registry_schema": registry_schema,
+        "week_start": week_start,
+        "refreshed_at": refreshed_at,
+        "tables": statuses,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -673,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
             window_days=args.window_days,
             cost_window_days=args.cost_window_days,
             dbu_rate_eur=args.dbu_rate_eur,
+            targets=load_kpi_targets(args.targets_file),
         )
         print(json.dumps(summary, indent=2))
         return 0

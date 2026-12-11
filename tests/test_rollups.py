@@ -144,9 +144,13 @@ def test_lineage_sql_builders_validate_identifiers_and_window():
     sql = rlin.build_system_lineage_sql(90)
     assert "system.access.table_lineage" in sql
     assert "system.access.column_lineage" in sql
+    scoped_sql = rlin.build_system_lineage_sql(30, registry_schema="group_cat.registry")
+    assert "`group_cat`.`registry`.`ports`" in scoped_sql
     ddl = rlin.build_lineage_ddl("group_cat.registry")
     assert len(ddl) == 2
     assert "is_account_group_member" in ddl[1]
+    assert "COALESCE(browse_groups, ARRAY())" in ddl[1]
+    assert "FROM_JSON(browse_groups" not in ddl[1]
     assert "`group_cat`.`registry`.`v_lineage_edges`" in ddl[1]
     with pytest.raises(ValueError):
         rlin.build_system_lineage_sql(999)
@@ -380,3 +384,8 @@ def test_registry_mode_with_rollups_wires_lineage_usage_cost_uc_dq_and_kpis(monk
     assert payload["kpis"]["is_live"] is True
     assert payload["kpis"]["items"][0]["target"] == 90.0
     assert payload["kpis"]["items"][0]["group_series"][-1] == 92.5
+
+    # Live registry metadata and dynamic governance policy counts
+    assert payload["meta"]["sample_data"] is False
+    assert payload["meta"]["refreshed_at"] == "2026-12-10 07:00 UTC"
+    assert all(pol["checked"] == 1 for pol in payload["policies"])

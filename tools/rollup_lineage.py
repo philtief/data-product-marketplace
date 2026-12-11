@@ -53,13 +53,28 @@ def _masked_node_id(product_id: str) -> str:
     return f"masked:{digest}"
 
 
-def build_system_lineage_sql(window_days: int = 90) -> str:
+def build_system_lineage_sql(window_days: int = 90, registry_schema: str | None = None) -> str:
     """Return deterministic SQL querying UC table & column lineage within ``window_days``."""
     days = int(window_days)
     if days < 1 or days > 395:
         raise ValueError("window_days must be between 1 and 395")
+    port_cte = ""
+    loc_filter = ""
+    if registry_schema:
+        schema_q = _quote_ident(registry_schema)
+        port_cte = (
+            f"port_locs AS (\n"
+            f"  SELECT DISTINCT LOWER(TRIM(location)) AS loc\n"
+            f"  FROM {schema_q}.`ports`\n"
+            f"  WHERE platform = 'databricks' AND location IS NOT NULL\n"
+            f"),\n"
+        )
+        loc_filter = (
+            "    AND (LOWER(TRIM(source_table_full_name)) IN (SELECT loc FROM port_locs)\n"
+            "         OR LOWER(TRIM(target_table_full_name)) IN (SELECT loc FROM port_locs))\n"
+        )
     return f"""
-WITH table_edges AS (
+WITH {port_cte}table_edges AS (
   SELECT
     LOWER(TRIM(source_table_full_name)) AS source_securable,
     LOWER(TRIM(target_table_full_name)) AS target_securable,
@@ -70,7 +85,7 @@ WITH table_edges AS (
     AND source_table_full_name IS NOT NULL
     AND target_table_full_name IS NOT NULL
     AND LOWER(TRIM(source_table_full_name)) <> LOWER(TRIM(target_table_full_name))
-  GROUP BY 1, 2
+{loc_filter}  GROUP BY 1, 2
 ),
 col_edges AS (
   SELECT
@@ -88,7 +103,7 @@ col_edges AS (
   WHERE event_date >= CURRENT_DATE() - INTERVAL {days} DAYS
     AND source_table_full_name IS NOT NULL
     AND target_table_full_name IS NOT NULL
-  GROUP BY 1, 2
+{loc_filter}  GROUP BY 1, 2
 )
 SELECT
   t.source_securable,
@@ -138,7 +153,7 @@ WITH visible_products AS (
   SELECT id
   FROM {schema_q}.`products`
   WHERE EXISTS(
-    FROM_JSON(browse_groups, 'ARRAY<STRING>'),
+    COALESCE(browse_groups, ARRAY()),
     g -> g = 'all_account_users' OR is_account_group_member(g)
   )
 )
@@ -465,7 +480,8 @@ def build_upsert_edges_sql(registry_schema: str, edges: list[dict[str, Any]]) ->
     return [f"INSERT OVERWRITE TABLE {schema_q}.`lineage_edges` VALUES\n  {rows_sql}"]
 
 
-def _execute_query(client: Any, warehouse_id: str, statement: str) -> list[dict[str, Any]]:
+def _execute_query(client: Any, warehouse_id: str, statement: str, *, max_wait_s: int = 180) -> list[dict[str, Any]]:
+    import time
     from databricks.sdk.service.sql import (
         Disposition,
         ExecuteStatementRequestOnWaitTimeout,
@@ -479,8 +495,14 @@ def _execute_query(client: Any, warehouse_id: str, statement: str) -> list[dict[
         disposition=Disposition.INLINE,
         format=Format.JSON_ARRAY,
         wait_timeout="50s",
-        on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CANCEL,
+        on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CONTINUE,
     )
+    deadline = time.monotonic() + max_wait_s
+    while resp.status and resp.status.state in {StatementState.PENDING, StatementState.RUNNING}:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"SQL timed out after {max_wait_s}s: {statement[:120]}")
+        time.sleep(2)
+        resp = client.statement_execution.get_statement(resp.statement_id)
     if not resp.status or resp.status.state != StatementState.SUCCEEDED:
         err = getattr(resp.status, "error", None)
         raise RuntimeError(f"SQL failed: {getattr(err, 'message', resp.status)}")
@@ -511,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     ddl = build_lineage_ddl(args.registry_schema)
-    lineage_sql = build_system_lineage_sql(args.window_days)
+    lineage_sql = build_system_lineage_sql(args.window_days, registry_schema=args.registry_schema)
 
     if args.dry_run or not args.apply:
         if args.json:

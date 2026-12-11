@@ -658,6 +658,37 @@ def _registry_data(seed: dict, tables: dict[str, list[dict]]) -> dict:
             reg["build"] = "parts"
         products.append({"spec": spec, "registry": reg})
     seed.update(products=products, contracts=contracts, repositories=deepcopy(tables["repositories"]))
+    # Refresh Group publication policy counts from live registry products and contracts.
+    global_prods = [p for p in products if p["registry"].get("publication") == "global"]
+    for policy in seed.get("policies") or []:
+        pid = policy.get("id")
+        failing: list[str] = []
+        for prod in global_prods:
+            spec_p = prod["spec"]
+            out_ports = spec_p.get("outputPorts") or []
+            if pid == "GP-01" and (not (spec_p.get("team") or {}).get("name") or any(pt.get("contractId") not in contracts for pt in out_ports)):
+                failing.append(spec_p["id"])
+            elif pid == "GP-03" and any(
+                not any(str(t.get("url") or "").startswith("glossary://term/TERM-") for t in (prop.get("authoritativeDefinitions") or []))
+                for pt in out_ports
+                if pt.get("contractId") in contracts
+                for sch in (contracts[pt["contractId"]]["doc"].get("schema") or [])
+                for prop in (sch.get("properties") or [])
+            ):
+                failing.append(spec_p["id"])
+            elif pid == "GP-04" and any(
+                not (contracts.get(pt.get("contractId"), {}).get("doc", {}).get("slaProperties"))
+                for pt in out_ports
+                if next((cp.get("value") for cp in (pt.get("customProperties") or []) if cp.get("property") == "portKind"), pt.get("kind", "")) in {"table", "view"}
+            ):
+                failing.append(spec_p["id"])
+        policy.update(checked=len(global_prods), failing_product_ids=failing, failing=len(failing), passing=len(global_prods) - len(failing))
+    sync_times = [str(r.get("last_sync_at") or r.get("committed_at") or "") for r in tables.get("repositories") or [] if r.get("last_sync_at") or r.get("committed_at")]
+    if sync_times:
+        latest_sync = max(sync_times)
+        m_ts = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})", latest_sync)
+        if m_ts:
+            seed.setdefault("meta", {})["refreshed_at"] = f"{m_ts.group(1)} {m_ts.group(2)} UTC"
     _apply_rollup_tables(seed, tables)
     return seed
 
@@ -828,6 +859,7 @@ def _apply_rollup_tables(seed: dict, tables: dict[str, list[dict]]) -> None:
                 seed["kpis"]["weeks"] = weeks
             seed["kpis"]["items"] = live_items
             seed["kpis"]["is_live"] = True
+            seed.setdefault("meta", {})["sample_data"] = False
 
 
 class TooManyKeysError(Exception):

@@ -266,6 +266,7 @@ label { font-weight: 500; }
 .workspace-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; margin-bottom: 8px; flex-wrap: wrap; }
 .workspace-title h2 { font-size: var(--lead); }
 .directory-head-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.directory-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 10px; flex-wrap: wrap; }
 .directory-mode-switch { display: inline-flex; padding: 3px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); }
 .directory-mode-switch button { border: 0; border-radius: var(--radius-small); min-height: 26px; padding: 3px 8px; font-size: var(--small); background: transparent; color: var(--secondary); font-weight: 500; box-shadow: none; }
 .directory-mode-switch button + button { border-left: 0; }
